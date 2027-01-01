@@ -6,7 +6,7 @@ FastMM4-AVX (FreePascal support, efficient synchronization, AVX1/AVX2/AVX512/ERM
 
 Written by Maxim Masiutin <maxim@masiutin.com>
 
-Version 1.0.15 (26 August 2026)
+Version 1.0.16 (2 January 2027)
 
 Supported compilers: Embarcadero Delphi, FreePascal (FPC/Lazarus).
 
@@ -300,6 +300,17 @@ If not, see <http://www.gnu.org/licenses/>.
 
 
 FastMM4-AVX Version History:
+
+- 1.0.16 (2 January 2027) Security: a module compiled with
+  AttemptToUseSharedMM, which is off by default, now checks that a shared
+  memory manager belongs to a loaded module of its own process before
+  installing it; rebuild every module that uses this option. Found and fixed
+  by Maxim Masiutin, Advanced Data Security Solutions. Fixed: on
+  Windows, with LoadDebugDLLDynamically and RestrictDebugDLLLoadPath, the
+  FullDebugMode DLL is loaded only from the directory of the module; a long
+  FastMMLogFilePath is ignored, AllocMem clears large blocks on Linux,
+  UseReleaseStack works again, and the 32-bit code no longer empties the x87
+  stack. EnableMMX is now off by default.
 
 - 1.0.15 (26 August 2026) Fixed: FreePascal Win64 assembly calls had a
   misaligned stack; RSI and RDI are now saved across calls on Linux. Added:
@@ -1922,7 +1933,7 @@ of just one option: "Boolean short-circuit evaluation".}
 {-------------------------Public constants-----------------------------}
 const
   {The current version of FastMM4-AVX}
-  FastMM4AvxVersion = '1.0.15';
+  FastMM4AvxVersion = '1.0.16';
   {The current version of FastMM}
   FastMMVersion = '4.993';
 
@@ -3652,13 +3663,17 @@ var
   UniqueProcessIDStringBE: array[1..23] of AnsiChar = ('?', '?', '?', '?', '?',
     '?', '?', '?', '_', 'P', 'I', 'D', '_', 'F', 'a', 's', 't', 'M', 'M', '_',
     'B', 'E', #0);
+  {$IFDEF ShareMM}
   {The handle of the MM window}
   MMWindow: HWND;
   {The handle of the MM window (for default MM of Delphi 2006 compatibility)}
   MMWindowBE: HWND;
+  {$ENDIF}
 {$ENDIF}
+{$IFDEF ShareMM}
   {The handle of the memory mapped file}
   MappingObjectHandle: NativeUInt;
+{$ENDIF}
 {$ENDIF}
   {Has FastMM been installed?}
   FastMMIsInstalled: Boolean;
@@ -22038,13 +22053,153 @@ ENDQUOTE}
 {$ENDIF}
 end;
 
+{$IFDEF MMSharingEnabled}
+{Returns True if the page at AAddress is committed and can be written to. The
+ properties of its region are returned in AMemInfo.}
+function IsWritablePage(AAddress: Pointer; var AMemInfo: TMemoryBasicInformation): Boolean;
+begin
+  Result := (VirtualQuery(AAddress, AMemInfo, SizeOf(AMemInfo)) <> 0)
+    and (AMemInfo.State = MEM_COMMIT)
+    and ((AMemInfo.Protect and (PAGE_READWRITE or PAGE_WRITECOPY
+      or PAGE_EXECUTE_READWRITE or PAGE_EXECUTE_WRITECOPY)) <> 0)
+    and ((AMemInfo.Protect and PAGE_GUARD) = 0);
+end;
+{$ENDIF}
+
+{$IFDEF AttemptToUseSharedMM}
+type
+  TSharedMemoryManager = {$IFNDEF BDS2006AndUp}TMemoryManager{$ELSE}TMemoryManagerEx{$ENDIF};
+  PSharedMemoryManager = ^TSharedMemoryManager;
+
+{Returns True if AMemInfo describes memory of a loaded module}
+function IsModuleMemory(const AMemInfo: TMemoryBasicInformation): Boolean;
+begin
+  Result := AMemInfo.{$IFDEF FPC}_Type{$ELSE}Type_9{$ENDIF} = MEM_IMAGE;
+end;
+
+{Copies the memory manager at AAddress to AMemoryManager and returns True if it
+ belongs to a loaded module of this process: the record has to be in the
+ writable data of a module and its functions in the code of the same module.}
+function GetSharedMemoryManager(AAddress: Pointer; var AMemoryManager: TSharedMemoryManager): Boolean;
+var
+  LManager: TSharedMemoryManager;
+  LFunctions: array[0..SizeOf(TSharedMemoryManager) div SizeOf(Pointer) - 1] of Pointer absolute LManager;
+  LMemInfo: TMemoryBasicInformation;
+  LModuleBase: Pointer;
+  LInd: Integer;
+begin
+  Result := False;
+  {Check both ends of the record, since it may cross a page boundary}
+  if (not IsWritablePage(AAddress, LMemInfo)) or (not IsModuleMemory(LMemInfo)) then
+    Exit;
+  LModuleBase := LMemInfo.AllocationBase;
+  if (not IsWritablePage(Pointer(NativeUInt(AAddress) + SizeOf(TSharedMemoryManager) - 1), LMemInfo))
+    or (not IsModuleMemory(LMemInfo)) or (LMemInfo.AllocationBase <> LModuleBase) then
+    Exit;
+  LManager := PSharedMemoryManager(AAddress)^;
+{$IFDEF FPC}
+  {FreePascal allows the other entries to be nil}
+  if (not Assigned(LManager.GetMem)) or (not Assigned(LManager.FreeMem))
+    or (not Assigned(LManager.FreeMemSize)) or (not Assigned(LManager.AllocMem))
+    or (not Assigned(LManager.ReallocMem)) or (not Assigned(LManager.MemSize)) then
+    Exit;
+{$ENDIF}
+  for LInd := Low(LFunctions) to High(LFunctions) do
+  begin
+{$IFDEF FPC}
+    {The record may start with a field that is not a function}
+    if (LFunctions[LInd] = nil) or (NativeUInt(@LFunctions[LInd]) < NativeUInt(@@LManager.GetMem)) then
+      Continue;
+{$ENDIF}
+    if (VirtualQuery(LFunctions[LInd], LMemInfo, SizeOf(LMemInfo)) = 0)
+      or (LMemInfo.State <> MEM_COMMIT) or (not IsModuleMemory(LMemInfo))
+      or (LMemInfo.AllocationBase <> LModuleBase)
+      or ((LMemInfo.Protect and (PAGE_EXECUTE or PAGE_EXECUTE_READ
+        or PAGE_EXECUTE_READWRITE or PAGE_EXECUTE_WRITECOPY)) = 0) then
+      Exit;
+  end;
+  AMemoryManager := LManager;
+  Result := True;
+end;
+
+{$IFDEF EnableBackwardCompatibleMMSharing}
+{Looks for a memory manager shared through a window of this process}
+function FindWindowMemoryManager(AWindowName: PAnsiChar; var AMemoryManager: TSharedMemoryManager): Boolean;
+const
+  {The number of user objects in a session is limited to 65536}
+  MaxWindowCount = 65536;
+var
+  LWindow: HWND;
+  LWindowProcessID: Cardinal;
+  LCount: Integer;
+begin
+  Result := False;
+  LWindow := 0;
+  for LCount := 1 to MaxWindowCount do
+  begin
+    LWindow := FindWindowExA(0, LWindow, 'STATIC', AWindowName);
+    if LWindow = 0 then
+      Exit;
+    {Windows of other processes may have the same name}
+    LWindowProcessID := 0;
+    GetWindowThreadProcessId(LWindow, @LWindowProcessID);
+    if (LWindowProcessID = GetCurrentProcessId)
+      and GetSharedMemoryManager(Pointer(NativeInt({$IFDEF 64BIT}GetWindowLongPtrA{$ELSE}GetWindowLongA{$ENDIF}(LWindow, GWL_USERDATA))), AMemoryManager) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+{$ENDIF}
+
+{Looks for a memory manager shared by another module of this process. The names
+ identifying the process must have been set up already. Returns False and leaves
+ AMemoryManager unchanged if there is none.}
+function FindSharedMemoryManager(var AMemoryManager: TSharedMemoryManager): Boolean;
+var
+  LMappingHandle: NativeUInt;
+  LPMapAddress: PPointer;
+  LAddress: Pointer;
+  LMemInfo: TMemoryBasicInformation;
+begin
+  Result := False;
+  LMappingHandle := OpenFileMappingA(FILE_MAP_READ, False, MappingObjectName);
+  if LMappingHandle <> 0 then
+  begin
+    LAddress := nil;
+    LPMapAddress := MapViewOfFile(LMappingHandle, FILE_MAP_READ, 0, 0, SizeOf(Pointer));
+    if LPMapAddress <> nil then
+    begin
+      if (VirtualQuery(LPMapAddress, LMemInfo, SizeOf(LMemInfo)) <> 0)
+        and (LMemInfo.State = MEM_COMMIT) then
+        LAddress := LPMapAddress^;
+      {Unmap the view before the address is checked, so that the address cannot
+       refer to the view itself}
+      UnmapViewOfFile(LPMapAddress);
+    end;
+    CloseHandle(LMappingHandle);
+    Result := GetSharedMemoryManager(LAddress, AMemoryManager);
+  end;
+{$IFDEF EnableBackwardCompatibleMMSharing}
+  if not Result then
+    Result := FindWindowMemoryManager(PAnsiChar(@UniqueProcessIDString[1]), AMemoryManager);
+  if not Result then
+    Result := FindWindowMemoryManager(PAnsiChar(@UniqueProcessIDStringBE[1]), AMemoryManager);
+{$ENDIF}
+end;
+{$ENDIF}
+
 {Installs the memory manager (InitializeMemoryManager should be called first)}
 procedure InstallMemoryManager;
 {$IFDEF MMSharingEnabled}
 var
   i, LCurrentProcessID: Cardinal;
-  LPMapAddress: PPointer;
   LChar: AnsiChar;
+  {$IFDEF ShareMM}
+  LPMapAddress: PPointer;
+  LMemInfo: TMemoryBasicInformation;
+  {$ENDIF}
 {$ENDIF}
 begin
   {$IFDEF fpc}
@@ -22074,18 +22229,13 @@ begin
     end;
 {$ENDIF}
 {$IFDEF AttemptToUseSharedMM}
-    {Is the replacement memory manager already installed for this process?}
-{$IFDEF EnableBackwardCompatibleMMSharing}
-    MMWindow := FindWindowA('STATIC', PAnsiChar(@UniqueProcessIDString[1]));
-    MMWindowBE := FindWindowA('STATIC', PAnsiChar(@UniqueProcessIDStringBE[1]));
-{$ENDIF}
-    MappingObjectHandle := OpenFileMappingA(FILE_MAP_READ, False, MappingObjectName);
-    {Is no MM being shared?}
-{$IFDEF EnableBackwardCompatibleMMSharing}
-    if (MMWindow or MMWindowBE or MappingObjectHandle) = 0 then
-{$ELSE}
-    if MappingObjectHandle = 0 then
-{$ENDIF}
+    {Is another module of this process already sharing its memory manager?}
+    if FindSharedMemoryManager(NewMemoryManager) then
+    begin
+      {The memory manager is not owned by this module}
+      IsMemoryManagerOwner := False;
+    end
+    else
     begin
 {$ENDIF}
 {$IFDEF ShareMM}
@@ -22103,19 +22253,26 @@ begin
           WS_POPUP, 0, 0, 0, 0, 0, 0, hInstance, nil);
         {The window data is a pointer to this memory manager}
         if MMWindow <> 0 then
-          SetWindowLongA(MMWindow, GWL_USERDATA, NativeInt(@NewMemoryManager));
+          {$IFDEF 64BIT}SetWindowLongPtrA{$ELSE}SetWindowLongA{$ENDIF}(MMWindow, GWL_USERDATA, NativeInt(@NewMemoryManager));
         if MMWindowBE <> 0 then
-          SetWindowLongA(MMWindowBE, GWL_USERDATA, NativeInt(@NewMemoryManager));
+          {$IFDEF 64BIT}SetWindowLongPtrA{$ELSE}SetWindowLongA{$ENDIF}(MMWindowBE, GWL_USERDATA, NativeInt(@NewMemoryManager));
   {$ENDIF}
         {Create the memory mapped file}
         MappingObjectHandle := CreateFileMappingA(INVALID_HANDLE_VALUE, nil,
           PAGE_READWRITE, 0, SizeOf(Pointer), MappingObjectName);
-        {Map a view of the memory}
-        LPMapAddress := MapViewOfFile(MappingObjectHandle, FILE_MAP_WRITE, 0, 0, 0);
-        {Set a pointer to the new memory manager}
-        LPMapAddress^ := @NewMemoryManager;
-        {Unmap the file}
-        UnmapViewOfFile(LPMapAddress);
+        if MappingObjectHandle <> 0 then
+        begin
+          {Map a view of the memory}
+          LPMapAddress := MapViewOfFile(MappingObjectHandle, FILE_MAP_WRITE, 0, 0, SizeOf(Pointer));
+          if LPMapAddress <> nil then
+          begin
+            {Set a pointer to the new memory manager}
+            if IsWritablePage(LPMapAddress, LMemInfo) then
+              LPMapAddress^ := @NewMemoryManager;
+            {Unmap the file}
+            UnmapViewOfFile(LPMapAddress);
+          end;
+        end;
       end;
 {$ENDIF}
       {We will be using this memory manager}
@@ -22167,66 +22324,6 @@ begin
       {Owns the memory manager}
       IsMemoryManagerOwner := True;
 {$IFDEF AttemptToUseSharedMM}
-    end
-    else
-    begin
-      {Get the address of the shared memory manager}
-  {$IFNDEF BDS2006AndUp}
-    {$IFDEF EnableBackwardCompatibleMMSharing}
-      if MappingObjectHandle <> 0 then
-      begin
-    {$ENDIF}
-        {Map a view of the memory}
-        LPMapAddress := MapViewOfFile(MappingObjectHandle, FILE_MAP_READ, 0, 0, 0);
-        {Set the new memory manager}
-        NewMemoryManager := PMemoryManager(LPMapAddress^)^;
-        {Unmap the file}
-        UnmapViewOfFile(LPMapAddress);
-    {$IFDEF EnableBackwardCompatibleMMSharing}
-      end
-      else
-      begin
-        if MMWindow <> 0 then
-        begin
-          NewMemoryManager := PMemoryManager(GetWindowLong(MMWindow, GWL_USERDATA))^;
-        end
-        else
-        begin
-          NewMemoryManager := PMemoryManager(GetWindowLong(MMWindowBE, GWL_USERDATA))^;
-        end;
-      end;
-    {$ENDIF}
-  {$ELSE}
-    {$IFDEF EnableBackwardCompatibleMMSharing}
-      if MappingObjectHandle <> 0 then
-      begin
-    {$ENDIF}
-        {Map a view of the memory}
-        LPMapAddress := MapViewOfFile(MappingObjectHandle, FILE_MAP_READ, 0, 0, 0);
-        {Set the new memory manager}
-        NewMemoryManager := PMemoryManagerEx(LPMapAddress^)^;
-        {Unmap the file}
-        UnmapViewOfFile(LPMapAddress);
-    {$IFDEF EnableBackwardCompatibleMMSharing}
-      end
-      else
-      begin
-        if MMWindow <> 0 then
-        begin
-          NewMemoryManager := PMemoryManagerEx(GetWindowLong(MMWindow, GWL_USERDATA))^;
-        end
-        else
-        begin
-          NewMemoryManager := PMemoryManagerEx(GetWindowLong(MMWindowBE, GWL_USERDATA))^;
-        end;
-      end;
-    {$ENDIF}
-  {$ENDIF}
-      {Close the file mapping handle}
-      CloseHandle(MappingObjectHandle);
-      MappingObjectHandle := 0;
-      {The memory manager is not owned by this module}
-      IsMemoryManagerOwner := False;
     end;
 {$ENDIF}
     {Save the old memory manager}
