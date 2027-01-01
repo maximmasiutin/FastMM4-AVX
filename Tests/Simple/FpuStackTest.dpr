@@ -28,6 +28,22 @@ program FpuStackTest;
 //     fix is present. It is worth running as a check of the SSE family, but it
 //     is not a regression test for issue 85.
 //
+// A second check covers the 32-bit FastAllocMem, whose zero fill for a CPU
+// without ERMS also went through the x87 stack, with fldz and fst. With all
+// eight registers occupied fldz faults, and the loop then stored the x87
+// indefinite value instead of zero, so AllocMem returned a block that was not
+// zero filled. The fix zeroes through a general purpose register. The check
+// fills the x87 stack before each call and requires every block to come back
+// zeroed with the x87 state untouched. The build that guards this fix is
+//
+//   fpc -B -Mdelphi -Twin32 -Pi386 -Fu../.. -dDisableERMS FpuStackTest.dpr
+//     takes the ERMS path out of the unit, so the repaired loop runs on every
+//     CPU. This build runs the AllocMem check alone: without ERMS the
+//     variable size move routines use MMX, whose emms empties the x87 stack,
+//     so the upsize check cannot pass there. In the other two builds a CPU
+//     with ERMS zeroes with rep stosb, and the AllocMem check passes whether
+//     or not the fix is present.
+//
 // On a 64-bit target the routines under test do not exist and the program
 // reports that it skipped, with a passing exit code.
 
@@ -206,6 +222,102 @@ begin
   Check(FpuControlWord = LSavedControlWord, 'the control word is back as the runtime set it');
 end;
 
+{All eight registers in use, which is the state in which a load cannot succeed:
+ the processor flags a stack fault and leaves the indefinite value on top.}
+procedure FpuInitAndPushEight; assembler;
+asm
+  fninit
+  fldz
+  fldz
+  fldz
+  fldz
+  fldz
+  fldz
+  fldz
+  fldz
+end;
+
+{AllocMem has to return zeroed memory whatever the caller holds on the x87
+ stack. The 32-bit assembly FastAllocMem used to zero small and medium blocks by
+ loading zero with fldz and storing it eight bytes at a time. With all eight
+ registers occupied the load failed, the stores wrote the indefinite value
+ rather than zero, and the caller received memory that was not zero filled, with
+ a stack fault flagged. That path is the one taken when the CPU has no ERMS or
+ the unit is built with DisableERMS; the fix zeroes through a general register.
+ Every block is dirtied and freed first, so a block that is merely handed back
+ unzeroed is caught as well. The stack is filled again before every call,
+ because the old loop ended by freeing the register it had failed to load, which
+ left room for the next load and hid every call after the first.}
+procedure TestAllocMemZeroFillWithFullFpuStack;
+const
+  CLowSize = 1;
+  CHighSize = 3000;
+var
+  LBlock: Pointer;
+  LBytes: PByteArray;
+  LSize, LIndex, LDirtyBlocks: Integer;
+  LBefore, LAfter, LStatus: Word;
+  LTopBefore, LTopMoved: Integer;
+  LSavedControlWord: Word;
+begin
+  Say('AllocMem zero fill with all eight x87 registers in use');
+  LDirtyBlocks := 0;
+  LTopMoved := 0;
+  LAfter := 0;
+  LSavedControlWord := FpuControlWord;
+
+  FpuInitAndPushEight;
+  LBefore := FpuStatusWord;
+
+  try
+    for LSize := CLowSize to CHighSize do
+    begin
+      GetMem(LBlock, LSize);
+      LBytes := LBlock;
+      for LIndex := 0 to LSize - 1 do
+        LBytes^[LIndex] := $FF;
+      FreeMem(LBlock);
+
+      {FastAllocMem is called by name. AllocMem lives in SysUtils on the old
+       compilers, whose memory manager record has no AllocMem entry, so there
+       it is a GetMem and a FillChar and never reaches the routine under test.}
+      FpuInitAndPushEight;
+      LBlock := FastAllocMem(LSize);
+      LStatus := FpuStatusWord;
+      {The flags are sticky only until the next fninit, so they are collected
+       call by call.}
+      LAfter := LAfter or LStatus;
+      if ((LStatus shr 11) and 7) <> 0 then
+        Inc(LTopMoved);
+      try
+        LBytes := LBlock;
+        for LIndex := 0 to LSize - 1 do
+          if LBytes^[LIndex] <> 0 then
+          begin
+            Inc(LDirtyBlocks);
+            Break;
+          end;
+      finally
+        FreeMem(LBlock);
+      end;
+    end;
+  finally
+    FpuReset;
+    FpuSetControlWord(LSavedControlWord);
+  end;
+
+  LTopBefore := (LBefore shr 11) and 7;
+
+  Check(LTopBefore = 0, 'eight values loaded, so the stack pointer reads zero');
+  Check(LDirtyBlocks = 0, 'every block from AllocMem is zero filled');
+  if LDirtyBlocks <> 0 then
+    SayValue('        blocks not zero filled: ', LDirtyBlocks);
+  Check(LTopMoved = 0, 'the stack pointer is where it was after every call');
+  Check((LAfter and $0040) = 0, 'no stack fault is flagged');
+  Check((LAfter and $0001) = 0, 'no invalid operation is flagged');
+  Check(FpuControlWord = LSavedControlWord, 'the control word is back as the runtime set it');
+end;
+
 {$ENDIF CPU386}
 
 {The exit code is set rather than the program halted. Halt abandons the frame it
@@ -215,6 +327,16 @@ end;
  finalises those temporaries first, which is what keeps the check clean.}
 begin
 {$IFDEF CPU386}
+  {$IFDEF DisableERMS}
+  {The upsize check is left out of this build. Without ERMS the variable size
+   move routines take their MMX path, whose emms empties the x87 stack, so
+   the check fails there for a reason that has nothing to do with either fix
+   this program guards.}
+  Say('FPU stack across the 32-bit AllocMem zero fill');
+  Say('built with DisableERMS, so AllocMem zeroes through the loop that used the x87 stack;');
+  Say('this build runs the AllocMem check alone');
+  TestAllocMemZeroFillWithFullFpuStack;
+  {$ELSE}
   Say('FPU stack across the 32-bit fixed size move routines');
   {Disable32BitSSE is the switch this program is built with, not one FastMM4
    sets, so it is the one that can be read from here: 32BIT_SSE is defined
@@ -227,6 +349,12 @@ begin
   Say('      build with -dDisable32BitSSE for the run that does');
   {$ENDIF}
   TestFpuStackAcrossUpsize;
+
+  Say('note: built with ERMS enabled, so on a CPU that has it AllocMem zeroes with');
+  Say('      rep stosb and this run does not guard the x87 zero fill fix;');
+  Say('      build with -dDisableERMS for the run that does');
+  TestAllocMemZeroFillWithFullFpuStack;
+  {$ENDIF}
 
   if GFailures = 0 then
   begin

@@ -27,6 +27,7 @@ on:
       - Tests/Simple/ConcurrentForeignPointerStressTest.dpr
       - Tests/Simple/MediumSafeUnlinkingTest.dpr
       - Tests/Simple/FpuStackTest.dpr
+      - Tests/Simple/ReallocFourGibBoundaryTest.dpr
       - Tests/check_asm_call_frames.py
       - Tests/check_readme_mirror.py
       - Tests/verify_guard_ordering.py
@@ -60,6 +61,7 @@ on:
       - Tests/Simple/ConcurrentForeignPointerStressTest.dpr
       - Tests/Simple/MediumSafeUnlinkingTest.dpr
       - Tests/Simple/FpuStackTest.dpr
+      - Tests/Simple/ReallocFourGibBoundaryTest.dpr
       - Tests/check_asm_call_frames.py
       - Tests/check_readme_mirror.py
       - Tests/verify_guard_ordering.py
@@ -1376,3 +1378,41 @@ jobs:
           & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-O4', 'FpuStackTest.dpr')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\FpuStackTest.exe'
+
+      # DisableERMS takes the rep stosb path out of the 32-bit FastAllocMem, so
+      # the zero fill loop that used the x87 stack runs whatever CPU the runner
+      # has.
+      - name: Compile and run FpuStackTest 32-bit (no ERMS, guards the AllocMem zero fill)
+        timeout-minutes: 2
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\FpuStackTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-dDisableERMS', '-O4', 'FpuStackTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\FpuStackTest.exe'
+
+      # =========================================================================
+      # ReallocFourGibBoundaryTest: a medium block moved onto a multiple of 4 GiB
+      # keeps its contents. FreePascal compiles the Pascal FastReallocMem on
+      # 64-bit targets, so this run checks that routine; the assembly routine
+      # that carried the defect is reached only by a 64-bit Delphi build, which
+      # is run locally. DisableAVX gives the 16 byte alignment without which no
+      # block can sit on the multiple.
+      # =========================================================================
+      - name: Compile and run ReallocFourGibBoundaryTest 64-bit
+        timeout-minutes: 2
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\ReallocFourGibBoundaryTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-dDisableAVX', '-dDisableAVX512', '-O4', 'ReallocFourGibBoundaryTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\ReallocFourGibBoundaryTest.exe' strict
+
+      - name: Compile and run ReallocFourGibBoundaryTest 32-bit (reports that it skipped)
+        timeout-minutes: 2
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\ReallocFourGibBoundaryTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-O4', 'ReallocFourGibBoundaryTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\ReallocFourGibBoundaryTest.exe' strict
