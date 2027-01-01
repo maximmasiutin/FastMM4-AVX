@@ -22685,7 +22685,15 @@ begin
     LModuleHandle := HInstance;
   {$ENDIF}
 
+  {Under FreePascal this unit declares its own GetModuleFileName, which
+   returns a placeholder name, so the Windows call is named explicitly there.}
+  {$IFDEF FPC}{$IFNDEF POSIX}
+  LSizeInd := GetModuleFileNameA(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
+  {$ELSE}
   LSizeInd := GetModuleFileName(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
+  {$ENDIF}{$ELSE}
+  LSizeInd := GetModuleFileName(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
+  {$ENDIF}
   {A name that filled the whole buffer was cut short, and the directory read
    from it would not be the module's own, so nothing is loaded then.}
   if LSizeInd >= Cardinal(Sizeof(LFullFileName) div SizeOf(Char)) then
