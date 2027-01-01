@@ -37,6 +37,7 @@ on:
       - Tests/Simple/LogFilePathLengthTest.dpr
       - Tests/Simple/AllocMemLargeZeroTest.dpr
       - Tests/Simple/LogStateWorkAreaTest.dpr
+      - Tests/Simple/LogStateNodeLimitTest.dpr
 
   pull_request:
     branches:
@@ -74,6 +75,7 @@ on:
       - Tests/Simple/LogFilePathLengthTest.dpr
       - Tests/Simple/AllocMemLargeZeroTest.dpr
       - Tests/Simple/LogStateWorkAreaTest.dpr
+      - Tests/Simple/LogStateNodeLimitTest.dpr
 
   schedule:
     # 04:17 UTC on Sundays, which is what reaches the ten-second stress steps
@@ -815,6 +817,17 @@ jobs:
           cd $Env:GITHUB_WORKSPACE/Tests/Simple
           & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-dPurePascal', '-dIgnoreMemoryAllocatedBefore', '-O4', 'SimpleTest.dpr')
 
+      # A 32-bit PurePascal program has to start: the record layout check in
+      # InitializeMemoryManager ends it with runtime error 207 when the pool
+      # header and the block type disagree on the offset of their shared fields.
+      - name: Compile and run SimpleTest 32-bit with -dPurePascal (SynchroVar32bit path)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\SimpleTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-dPurePascal', '-dIgnoreMemoryAllocatedBefore', '-O4', 'SimpleTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\SimpleTest.exe'
+
       - name: Compile and run AdvancedTest 64-bit (PurePascal)
         run: |
           cd $Env:GITHUB_WORKSPACE/Tests/Advanced
@@ -1029,6 +1042,27 @@ jobs:
           & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-dClearLargeBlocksInAllocMem', '-O4', 'AllocMemLargeZeroTest.dpr')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\AllocMemLargeZeroTest.exe'
+
+      # LogStateNodeLimitTest: LogMemoryManagerStateToFile with more block
+      # types than its node array holds. Class detection exists on Delphi only,
+      # so under FreePascal the run covers the state log of 110000 blocks and
+      # not the limit itself.
+
+      - name: Compile and run LogStateNodeLimitTest (32-bit)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\LogStateNodeLimitTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-O4', 'LogStateNodeLimitTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\LogStateNodeLimitTest.exe'
+
+      - name: Compile and run LogStateNodeLimitTest (64-bit)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\LogStateNodeLimitTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-O4', 'LogStateNodeLimitTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\LogStateNodeLimitTest.exe'
 
       # LogFilePathLengthTest: walks the FastMMLogFilePath environment variable
       # across the sizes of the two buffers in SetDefaultMMLogFileName. The
