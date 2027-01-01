@@ -1078,9 +1078,12 @@ jobs:
 
       # BorlndMMLeakWrapperTest: the expected-leak routines of the replacement
       # BorlndMM unit have to forward to the memory manager and return. The
-      # unit includes FastMM4Options.inc, hence the include path.
+      # unit includes FastMM4Options.inc, hence the include path. A routine
+      # that calls itself can compile to an endless loop, so each step is
+      # bounded.
 
       - name: Compile and run BorlndMMLeakWrapperTest (32-bit)
+        timeout-minutes: 5
         run: |
           cd $Env:GITHUB_WORKSPACE/Tests/Simple
           Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
@@ -1089,6 +1092,7 @@ jobs:
           & '.\BorlndMMLeakWrapperTest.exe'
 
       - name: Compile and run BorlndMMLeakWrapperTest (64-bit)
+        timeout-minutes: 5
         run: |
           cd $Env:GITHUB_WORKSPACE/Tests/Simple
           Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
@@ -1097,6 +1101,7 @@ jobs:
           & '.\BorlndMMLeakWrapperTest.exe'
 
       - name: Compile and run BorlndMMLeakWrapperTest (32-bit, no leak reporting)
+        timeout-minutes: 5
         run: |
           cd $Env:GITHUB_WORKSPACE/Tests/Simple
           Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
