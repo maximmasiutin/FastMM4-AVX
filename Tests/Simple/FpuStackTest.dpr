@@ -43,7 +43,8 @@ program FpuStackTest;
 //     build guards the variable size move routines MoveX16LP and MoveX8LP.
 //     Without ERMS they copied through MMX while EnableMMX was the default in
 //     FastMM4Options.inc, and the emms that ends that path empties the x87
-//     stack, so the upsize check fails in this build if the default returns.
+//     stack. The upsize check reaches MoveX16LP and the downsize check reaches
+//     MoveX8LP, so each of them fails in this build if the default returns.
 //
 // On a 64-bit target the routines under test do not exist and the program
 // reports that it skipped, with a passing exit code.
@@ -243,6 +244,81 @@ begin
   Check(FpuControlWord = LSavedControlWord, 'the control word is back as the runtime set it');
 end;
 
+{Downsize a small block far enough that the allocator moves it, with the x87
+ stack loaded. A small block is moved on a downsize only when the new size is
+ under a quarter of what the block holds, and that copy goes through the
+ variable size mover of the build's alignment, MoveX8LP by default, which the
+ upsize check never reaches.}
+procedure TestFpuStackAcrossDownsize;
+const
+  COldSize = 2000;
+  CLowSize = 9;
+  CHighSize = 96;
+var
+  LBlock, LOldBlock: Pointer;
+  LBytes: PByteArray;
+  LSize, LIndex, LNotMoved: Integer;
+  LDataKept: Boolean;
+  LBefore, LAfter, LTagBefore, LTagAfter: Word;
+  LTopBefore, LTopAfter: Integer;
+  LSavedControlWord: Word;
+  LDownsizeCount: ShortString;
+begin
+  Say('the x87 stack across a small block downsize that moves the block');
+  LDataKept := True;
+  LNotMoved := 0;
+  LTagAfter := 0;
+  LAfter := 0;
+  LSavedControlWord := FpuControlWord;
+
+  FpuInitAndPushSeven;
+  LBefore := FpuStatusWord;
+  LTagBefore := FpuTagWord;
+
+  try
+    for LSize := CLowSize to CHighSize do
+    begin
+      GetMem(LBlock, COldSize);
+      try
+        LBytes := LBlock;
+        for LIndex := 0 to LSize - 1 do
+          LBytes^[LIndex] := Byte((LIndex + LSize) and $FF);
+        LOldBlock := LBlock;
+        ReallocMem(LBlock, LSize);
+        {A downsize that stayed in place copied nothing, so it is counted and
+         reported: the check would otherwise pass without reaching the mover.}
+        if LBlock = LOldBlock then
+          Inc(LNotMoved);
+        LBytes := LBlock;
+        for LIndex := 0 to LSize - 1 do
+          if LBytes^[LIndex] <> Byte((LIndex + LSize) and $FF) then
+            LDataKept := False;
+      finally
+        FreeMem(LBlock);
+      end;
+    end;
+    LTagAfter := FpuTagWord;
+    LAfter := FpuStatusWord;
+  finally
+    FpuReset;
+    FpuSetControlWord(LSavedControlWord);
+  end;
+
+  LTopBefore := (LBefore shr 11) and 7;
+  LTopAfter := (LAfter shr 11) and 7;
+
+  Check(LTopBefore = 1, 'seven values loaded, so the stack pointer reads one');
+  Check(LNotMoved = 0, 'every downsize moved the block');
+  IntToShortStr(CHighSize - CLowSize + 1, LDownsizeCount);
+  Check(LTopAfter = LTopBefore, 'the stack pointer is where it was after '
+    + LDownsizeCount + ' downsizes');
+  Check(LTagAfter = LTagBefore, 'all seven registers still hold their values');
+  Check((LAfter and $0040) = 0, 'no stack fault is flagged');
+  Check((LAfter and $0001) = 0, 'no invalid operation is flagged');
+  Check(LDataKept, 'every downsized block kept its contents');
+  Check(FpuControlWord = LSavedControlWord, 'the control word is back as the runtime set it');
+end;
+
 {All eight registers in use, which is the state in which a load cannot succeed:
  the processor flags a stack fault and leaves the indefinite value on top.}
 procedure FpuInitAndPushEight; assembler;
@@ -362,6 +438,7 @@ begin
   Say('FPU stack across the 32-bit move routines and the AllocMem zero fill');
   Say('built with DisableERMS, so the variable size movers and the AllocMem zero fill');
   Say('take the paths of a CPU without ERMS');
+  TestFpuStackAcrossDownsize;
   TestFpuStackAcrossUpsize;
   TestAllocMemZeroFillWithFullFpuStack;
   {$ELSE}
