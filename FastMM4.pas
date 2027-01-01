@@ -16640,20 +16640,31 @@ begin
     {Try to read the FastMMLogFilePath environment variable}
     LEnvVarLength := GetEnvironmentVariableA('FastMMLogFilePath',
       @LPathOverride[0], SizeOf(LPathOverride) div SizeOf(LPathOverride[0])-1);
-    {Does the environment variable exist? If so, override the log file path.}
-    if LEnvVarLength > 0 then
+    {Does the environment variable exist? If so, override the log file path.
+     A value that does not fit the buffer is not stored, and the call then
+     returns the size it needs, which lies past the end of the buffer. Such a
+     value is ignored and the default path stays, and so is a value that
+     leaves no room in MMLogFileName for the backslash, the file name and the
+     terminator.}
+    if (LEnvVarLength > 0)
+      and (LEnvVarLength < Cardinal(SizeOf(LPathOverride) div SizeOf(LPathOverride[0]) - 1)) then
     begin
-      {Ensure that there's a trailing backslash.}
-      if LPathOverride[LEnvVarLength - 1] <> '\' then
-      begin
-        LPathOverride[LEnvVarLength] := '\';
-        Inc(LEnvVarLength);
-      end;
-      {Add the filename to the path override}
       ExtractFileName(@MMLogFileName[0], LPFileName, LFileNameLength);
-      System.Move(LPFileName^, LPathOverride[LEnvVarLength], (LFileNameLength + 1)*SizeOf(LPFileName[0]));
-      {Copy the override path back to the filename buffer}
-      System.Move(LPathOverride[0], MMLogFileName[0], SizeOf(MMLogFileName) - SizeOf(MMLogFileName[0]));
+      if (LFileNameLength >= 0)
+        and (LEnvVarLength + Cardinal(LFileNameLength) + 2 <= Cardinal(SizeOf(MMLogFileName) div SizeOf(MMLogFileName[0]))) then
+      begin
+        {Ensure that there's a trailing backslash.}
+        if LPathOverride[LEnvVarLength - 1] <> '\' then
+        begin
+          LPathOverride[LEnvVarLength] := '\';
+          Inc(LEnvVarLength);
+        end;
+        {Add the filename to the path override}
+        System.Move(LPFileName^, LPathOverride[LEnvVarLength], (LFileNameLength + 1)*SizeOf(LPFileName[0]));
+        {Copy the override path back to the filename buffer, terminator included}
+        System.Move(LPathOverride[0], MMLogFileName[0],
+          (LEnvVarLength + Cardinal(LFileNameLength) + 1)*SizeOf(MMLogFileName[0]));
+      end;
     end;
   end;
 end;
@@ -21218,14 +21229,6 @@ var
   LGroupNumber,
   LBlocksPerPool, LPreviousBlockSize: Cardinal;
   LPMediumFreeBlock: PMediumFreeBlock;
-{$IFDEF FullDebugMode}
-  {$IFDEF LoadDebugDLLDynamically}
-    {$IFDEF RestrictDebugDLLLoadPath}
-    LModuleHandle: HModule;
-    LFullFileName: array[0..MaxFileNameLengthDouble-1] of Char;
-    {$ENDIF}
-  {$ENDIF}
-{$ENDIF}
 {$IFDEF UseReleaseStack}
   LSlot: Integer;
 {$ENDIF}
@@ -22667,6 +22670,7 @@ function FastMM_LoadDebugSupportLibrary : boolean;
 var
   LModuleHandle: HModule;
   LFullFileName: array[0..MaxFileNameLengthDouble-1] of Char;
+  LSizeInd, LInd: Cardinal;
 {$ENDIF}
 begin
   result := False;
@@ -22682,6 +22686,10 @@ begin
   {$ENDIF}
 
   LSizeInd := GetModuleFileName(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
+  {A name that filled the whole buffer was cut short, and the directory read
+   from it would not be the module's own, so nothing is loaded then.}
+  if LSizeInd >= Cardinal(Sizeof(LFullFileName) div SizeOf(Char)) then
+    LSizeInd := 0;
   while LSizeInd > 0 do
   begin
     Dec(LSizeInd);
