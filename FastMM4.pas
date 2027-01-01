@@ -305,8 +305,9 @@ FastMM4-AVX Version History:
   AttemptToUseSharedMM, which is off by default, now checks that a shared
   memory manager belongs to a loaded module of its own process before
   installing it; rebuild every module that uses this option. Found and fixed
-  by Maxim Masiutin, Advanced Data Security Solutions. Fixed: the
-  FullDebugMode DLL is loaded only from the directory of the module, a long
+  by Maxim Masiutin, Advanced Data Security Solutions. Fixed: on
+  Windows, with LoadDebugDLLDynamically and RestrictDebugDLLLoadPath, the
+  FullDebugMode DLL is loaded only from the directory of the module; a long
   FastMMLogFilePath is ignored, AllocMem clears large blocks on Linux,
   UseReleaseStack works again, and the 32-bit code no longer empties the x87
   stack. EnableMMX is now off by default.
