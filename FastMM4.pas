@@ -1485,6 +1485,9 @@ interface
   {$undef AttemptToUseSharedMM}
   {$undef RequireIDEPresenceForLeakReporting}
   {$undef UseOutputDebugString}
+  {The restricted debug library load reads a Windows module path and looks
+   for a backslash in it, so it would load nothing from a POSIX path.}
+  {$undef RestrictDebugDLLLoadPath}
   {$IFDEF PIC}
     {BASM version does not support position independent code}
     {$undef ASMVersion}

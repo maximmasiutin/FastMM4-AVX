@@ -452,7 +452,9 @@ be able to use efficient locking without inline assembly.}
      a file of that name placed in either would be loaded into the process
      whenever the module directory holds no copy. No effect unless
      LoadDebugDLLDynamically is also defined; a DLL that is linked statically
-     is found by the operating system loader before any of this code runs.}
+     is found by the operating system loader before any of this code runs.
+     Windows only: the option is switched off on POSIX targets, where the
+     library is loaded by name as before.}
 
 
   {FastMM usually allocates large blocks from the topmost available address and
