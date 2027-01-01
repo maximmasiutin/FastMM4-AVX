@@ -83,6 +83,19 @@ begin
   Flush(Output);
 end;
 
+{A request for no bytes gets a block too, and the fill must not run for it:
+ the size less one, which the assembly versions round, is negative then.}
+procedure CheckZeroSize;
+var
+  LZero: Pointer;
+begin
+  LZero := FastAllocMem(0);
+  if LZero <> nil then
+    FastFreeMem(LZero);
+  WriteLn('  ok    size 0');
+  Flush(Output);
+end;
+
 var
   LBig: Pointer;
 {$ENDIF}
@@ -93,6 +106,10 @@ begin
   GFailures := 0;
   GetMem(LBig, 16 * 1024 * 1024);
   FreeMem(LBig);
+  CheckZeroSize;
+  {Small blocks, below and above one machine word.}
+  CheckSize(1);
+  CheckSize(9);
   {A medium block, which was always cleared.}
   CheckSize(200 * 1024);
   CheckSize(300 * 1024);

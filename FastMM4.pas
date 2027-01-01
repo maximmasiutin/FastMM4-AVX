@@ -16289,6 +16289,10 @@ asm
    failed allocation skips the fill: ecx is $ffffffff then.}
   test ecx, ecx
   jnz @Done
+  {A request for no bytes gives a rounded size of minus four, which is not a
+   count to fill: the block is left as it is.}
+  cmp ebx, -4
+  je @Done
   cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
   jb @NotLargeBlock
   {A large block is cleared by a string store, whose counter is unsigned: the
@@ -16395,6 +16399,10 @@ asm
    failed allocation skips the fill: rcx is -1 then.}
   test rcx, rcx
   jnz @Done
+  {A request for no bytes gives a rounded size of minus eight, which is not a
+   count to fill: the block is left as it is.}
+  cmp rbx, -8
+  je @Done
 {$ELSE}
   {Large blocks are already zero filled}
   cmp rbx, MaximumMediumBlockSize - BlockHeaderSize
