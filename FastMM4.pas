@@ -1480,6 +1480,10 @@ interface
     {$undef FullDebugMode}
     {$undef LogErrorsToFile}
     {$undef LogMemoryLeakDetailToFile}
+    {Large blocks come from valloc here, which hands back reused heap memory
+     as it is, so AllocMem has to clear a large block itself. The symbol may
+     also be set by hand on any other target.}
+    {$define ClearLargeBlocksInAllocMem}
   {$ENDIF}
   {$undef ShareMM}
   {$undef AttemptToUseSharedMM}
@@ -16222,9 +16226,15 @@ var
 begin
   {DebugAllocMem does not call FastAllocMem so in this case we can ignore returned collector.}
   Result := FastGetMem(ASize{$IFDEF LogLockContention}{$IFDEF FullDebugMode}, LCollector{$ENDIF}{$ENDIF});
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target.}
+  if Result <> nil then
+    FillChar(Result^, ASize, 0);
+{$ELSE}
   {Large blocks are already zero filled}
   if (Result <> nil) and (ASize <= (MaximumMediumBlockSize - BlockHeaderSize)) then
     FillChar(Result^, ASize, 0);
+{$ENDIF}
 end;
 {$ELSE}
 {$IFDEF 32BIT}
@@ -16254,9 +16264,35 @@ asm
    iteration).}
   or ebx, ecx
   jz @ClearLastDWord
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target, so only a
+   failed allocation skips the fill: ecx is $ffffffff then.}
+  test ecx, ecx
+  jnz @Done
+  cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
+  jb @NotLargeBlock
+  {A large block is cleared by a string store, whose counter is unsigned: the
+   loop below counts up from a negated size and would stop at once for a
+   block of 2GB or more. ebx is a multiple of four.}
+  push edi
+  push eax
+  xor  eax, eax
+  mov  edi, edx
+  sub  edi, ebx
+  mov  ecx, ebx
+  shr  ecx, 2
+  cld
+  rep  stosd
+  mov  [edi], eax // clear last 4 bytes
+  pop  eax
+  pop  edi
+  jmp  @Done
+@NotLargeBlock:
+{$ELSE}
   {Large blocks are already zero filled}
   cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
   jae @Done
+{$ENDIF}
 
 {$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
@@ -16334,9 +16370,16 @@ asm
    iteration).}
   or rbx, rcx
   jz @ClearLastQWord
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target, so only a
+   failed allocation skips the fill: rcx is -1 then.}
+  test rcx, rcx
+  jnz @Done
+{$ELSE}
   {Large blocks are already zero filled}
   cmp rbx, MaximumMediumBlockSize - BlockHeaderSize
   jae @Done
+{$ENDIF}
 
   push rdi
   push rax
