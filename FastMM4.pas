@@ -19393,6 +19393,14 @@ begin
   LPLogInfo := VirtualAlloc(nil, SizeOf(TMemoryLogInfo), MEM_COMMIT or MEM_TOP_DOWN, PAGE_READWRITE);
   if LPLogInfo <> nil then
   begin
+{$IFDEF POSIX}
+  {$IFNDEF MACOS}
+    {The node count and the child pointers of the tree have to start at zero.
+     The work area comes from valloc here, which hands back reused heap memory
+     as it is.}
+    FillChar(LPLogInfo^, SizeOf(TMemoryLogInfo), 0);
+  {$ENDIF}
+{$ENDIF}
     try
       {Log all allocated blocks by class.}
       LCallback := {$IFDEF FPC}@{$ENDIF}LogMemoryManagerStateCallBack;
