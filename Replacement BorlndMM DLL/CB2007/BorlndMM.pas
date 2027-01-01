@@ -206,7 +206,7 @@ function UnregisterExpectedMemoryLeak(ALeakedPointer: Pointer): Boolean;
 begin
 {$ifndef UseRTLMM}
   {$ifdef EnableMemoryLeakReporting}
-  Result := UnregisterExpectedMemoryLeak(ALeakedPointer);
+  Result := FastMM4.UnregisterExpectedMemoryLeak(ALeakedPointer);
   {$else}
   Result := False;
   {$endif}
@@ -227,7 +227,7 @@ function RegisterExpectedMemoryLeak(ALeakedPointer: Pointer): Boolean;
 begin
 {$ifndef UseRTLMM}
   {$ifdef EnableMemoryLeakReporting}
-  Result := RegisterExpectedMemoryLeak(ALeakedPointer);
+  Result := FastMM4.RegisterExpectedMemoryLeak(ALeakedPointer);
   {$else}
   Result := False;
   {$endif}

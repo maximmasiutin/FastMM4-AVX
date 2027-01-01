@@ -1480,11 +1480,18 @@ interface
     {$undef FullDebugMode}
     {$undef LogErrorsToFile}
     {$undef LogMemoryLeakDetailToFile}
+    {Large blocks come from valloc here, which hands back reused heap memory
+     as it is, so AllocMem has to clear a large block itself. The symbol may
+     also be set by hand on any other target.}
+    {$define ClearLargeBlocksInAllocMem}
   {$ENDIF}
   {$undef ShareMM}
   {$undef AttemptToUseSharedMM}
   {$undef RequireIDEPresenceForLeakReporting}
   {$undef UseOutputDebugString}
+  {The restricted debug library load reads a Windows module path and looks
+   for a backslash in it, so it would load nothing from a POSIX path.}
+  {$undef RestrictDebugDLLLoadPath}
   {$IFDEF PIC}
     {BASM version does not support position independent code}
     {$undef ASMVersion}
@@ -2430,14 +2437,14 @@ uses
   {$ENDIF}
 {$ELSE}
   {$IFDEF MACOS}
-  Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, FastMM_OSXUtil,
+  Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, Posix.Errno, FastMM_OSXUtil,
   {$ELSE}
     {$IFDEF fpc}
   BaseUnix,
     {$ELSE}
        {$IFDEF LINUX}
         // Modern Delphi (LLVM) on Linux uses Posix.* units, not Libc
-        Posix.SysTypes, Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread,
+        Posix.SysTypes, Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, Posix.Errno,
       {$ELSE}
         // Fallback for old Kylix or strictly legacy targets expecting Libc
         Libc,
@@ -2916,6 +2923,13 @@ type
      which aligns to offset 16. Add padding here to match that offset.}
     ReservedPoolAlign: Pointer;
   {$ENDIF}
+  {$IFDEF 32BIT}
+    {The same on 32-bit: the 4-byte lock field puts NextPartiallyFreePool of
+     TSmallBlockType at offset 12, so pad this record to that offset. The
+     Reserved2 field below is left out in exchange, which keeps the size at
+     32 bytes.}
+    ReservedPoolAlign: Cardinal;
+  {$ENDIF}
 {$ENDIF}
     {The next and previous pool that has free blocks of this size. Do not
      change the position of these two fields: They must be at the same offsets
@@ -2928,7 +2942,13 @@ type
     {The number of blocks allocated in this pool.}
     BlocksInUse: Cardinal;
     {Padding}
+{$IFDEF 64BIT}
     Reserved2: Cardinal;
+{$ELSE}
+  {$IFNDEF SynchroVar32BIT}
+    Reserved2: Cardinal;
+  {$ENDIF}
+{$ENDIF}
     {The pool pointer and flags of the first block}
     FirstBlockPoolPointerAndFlags: NativeUInt;
 {$IFDEF 64BIT}
@@ -4637,9 +4657,22 @@ const
   INVALID_HANDLE_VALUE = THandle(-1);
 
 function FileCreate(const FileName: string): THandle;
+var
+  LName: UTF8String;
 begin
+  LName := UTF8String(FileName);
   Result := THandle({$IFDEF MACOS}__open{$ELSE}open{$ENDIF}(
-    PAnsiChar(UTF8String(FileName)), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAccessRights));
+    PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAccessRights));
+  {An existing file is replaced, as CREATE_ALWAYS replaces it on Windows. The
+   name is removed and created again instead of being opened, so O_EXCL still
+   refuses to write through a symbolic link. Any other failure leaves the file
+   that is there alone.}
+  if (Result = INVALID_HANDLE_VALUE) and (errno = EEXIST) then
+  begin
+    unlink(PAnsiChar(LName));
+    Result := THandle({$IFDEF MACOS}__open{$ELSE}open{$ENDIF}(
+      PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAccessRights));
+  end;
 end;
 
 {$ENDIF}
@@ -4674,8 +4707,28 @@ const
   FileAcc = (S_IRUSR or S_IWUSR or S_IRGRP or S_IWGRP or S_IROTH or S_IWOTH);
 
 function FileCreate(const FileName: string): THandle;
+var
+  LName: UTF8String;
+  LStat: TStat;
+  LMode: Cardinal;
 begin
-  Result := THandle(fpopen(PAnsiChar(UTF8String(FileName)), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
+  LName := UTF8String(FileName);
+  Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
+  {An existing file is replaced, as CREATE_ALWAYS replaces it on Windows. The
+   name is removed and created again instead of being opened, so O_EXCL still
+   refuses to write through a symbolic link. Any other failure leaves the file
+   that is there alone.}
+  if (Result = INVALID_HANDLE_VALUE) and (fpgeterrno = ESysEEXIST) then
+  begin
+    {A regular file hands its permission bits to the file that replaces it,
+     so a file its owner restricted does not come back readable by others.
+     The umask still applies, which can only narrow them further.}
+    LMode := FileAcc;
+    if (fpLstat(PAnsiChar(LName), @LStat) = 0) and fpS_ISREG(LStat.st_mode) then
+      LMode := LStat.st_mode and $1FF;
+    fpunlink(PAnsiChar(LName));
+    Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, LMode));
+  end;
 end;
 {$ENDIF}
 
@@ -6682,7 +6735,9 @@ end;
 
 
 {$IFNDEF PurePascal}
+{$IFDEF EnableERMS}
 procedure MoveWithErmsNoAVX(const ASource; var ADest; ACount: NativeInt); forward;
+{$ENDIF}
 
 
 {Variable size move procedure: Rounds ACount up to the next multiple of 16 less
@@ -6692,10 +6747,12 @@ procedure MoveWithErmsNoAVX(const ASource; var ADest; ACount: NativeInt); forwar
 procedure MoveX16LP(const ASource; var ADest; ACount: NativeInt); assembler;
 asm
 {$IFDEF 32BIT}
+{$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
   jz @NoERMS
   call MoveWithErmsNoAVX
   jmp  @Finish
+{$ENDIF}
 @NoERMS:
   {Make the counter negative based: The last 12 bytes are moved separately}
   sub ecx, 12
@@ -7613,10 +7670,12 @@ end;
 procedure MoveX8LP(const ASource; var ADest; ACount: NativeInt); assembler; {$IFDEF fpc64BIT}  nostackframe; {$ENDIF}
 asm
 {$IFDEF 32BIT}
+{$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
   jz @NoERMS
   call MoveWithErmsNoAVX
   jmp @Finish
+{$ENDIF}
 
 @NoERMS:
   {Make the counter negative based: The last 4 bytes are moved separately}
@@ -16118,8 +16177,9 @@ so ew save RCX and RDX}
   mov rcx, rax
   call FastGetMem
   mov rdx, rbx
-  {Success?}
-  test eax, eax
+  {Success? The whole pointer is tested: a block placed on a multiple of
+   4 GiB has a zero low half, and testing eax alone took it for a failure.}
+  test rax, rax
   jz @Done
   {$IFDEF DEBUG}
   test eax, AlignmentMask
@@ -16204,6 +16264,26 @@ end;
 {$ENDIF}
 {$ENDIF FastReallocMemNeedAssemberCode}
 
+{$IFDEF ClearLargeBlocksInAllocMem}
+{$IFNDEF ASMVersion}
+{Fills a block with zeroes piece by piece. The count that FillChar takes is
+ signed, so on a 32-bit target a block of 2 GB or more does not fit into one
+ call.}
+procedure ClearAllocMemBlock(APBlock: Pointer; ASize: NativeUInt);
+const
+  CClearPieceSize = $40000000;
+begin
+  while ASize > CClearPieceSize do
+  begin
+    FillChar(APBlock^, CClearPieceSize, 0);
+    APBlock := Pointer(NativeUInt(APBlock) + CClearPieceSize);
+    Dec(ASize, CClearPieceSize);
+  end;
+  FillChar(APBlock^, ASize, 0);
+end;
+{$ENDIF}
+{$ENDIF}
+
 {Allocates a block and fills it with zeroes}
 function FastAllocMem(ASize: {$IFDEF XE2AndUp}NativeInt{$ELSE}{$IFDEF fpc} NativeUInt{$ELSE}Cardinal{$ENDIF}{$ENDIF}): Pointer;
 {$IFNDEF ASMVersion}
@@ -16216,9 +16296,15 @@ var
 begin
   {DebugAllocMem does not call FastAllocMem so in this case we can ignore returned collector.}
   Result := FastGetMem(ASize{$IFDEF LogLockContention}{$IFDEF FullDebugMode}, LCollector{$ENDIF}{$ENDIF});
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target.}
+  if Result <> nil then
+    ClearAllocMemBlock(Result, NativeUInt(ASize));
+{$ELSE}
   {Large blocks are already zero filled}
   if (Result <> nil) and (ASize <= (MaximumMediumBlockSize - BlockHeaderSize)) then
     FillChar(Result^, ASize, 0);
+{$ENDIF}
 end;
 {$ELSE}
 {$IFDEF 32BIT}
@@ -16244,15 +16330,45 @@ asm
   lea edx, [eax + ebx]
   {ebx = $ffffffff if no block could be allocated, otherwise size rounded down
    to previous multiple of 4. If ebx = 0 then the block size is 1..4 bytes and
-   the FPU based clearing loop should not be used (since it clears 8 bytes per
+   the clearing loop should not be used (since it clears 8 bytes per
    iteration).}
   or ebx, ecx
   jz @ClearLastDWord
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target, so only a
+   failed allocation skips the fill: ecx is $ffffffff then.}
+  test ecx, ecx
+  jnz @Done
+  {A request for no bytes gives a rounded size of minus four, which is not a
+   count to fill: the block is left as it is.}
+  cmp ebx, -4
+  je @Done
+  cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
+  jb @NotLargeBlock
+  {A large block is cleared by a string store, whose counter is unsigned: the
+   loop below counts up from a negated size and would stop at once for a
+   block of 2GB or more. ebx is a multiple of four.}
+  push edi
+  push eax
+  xor  eax, eax
+  mov  edi, edx
+  sub  edi, ebx
+  mov  ecx, ebx
+  shr  ecx, 2
+  cld
+  rep  stosd
+  mov  [edi], eax // clear last 4 bytes
+  pop  eax
+  pop  edi
+  jmp  @Done
+@NotLargeBlock:
+{$ELSE}
   {Large blocks are already zero filled}
   cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
   jae @Done
+{$ENDIF}
 
-
+{$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
   jz @NoERMS
 
@@ -16268,25 +16384,22 @@ asm
   pop  eax
   pop  edi
   jmp  @Done
-
-
+{$ENDIF}
 
 @NoERMS:
   {Make the counter negative based}
   neg ebx
-  {Load zero into st(0)}
-  fldz
   {Clear groups of 8 bytes. Block sizes are always four less than a multiple
-   of 8.}
+   of 8. The zero comes from ecx, which is zero here because the block was
+   allocated. The loop used to store st(0) after an fldz, which fails when the
+   caller has all eight x87 registers in use: the load then leaves the
+   indefinite value on top and the block was filled with that instead of zero.}
   {$IFDEF AsmCodeAlign}{$IFDEF AsmAlNoDot}align{$ELSE}.align{$ENDIF} 16{$ENDIF}
 @FillLoop:
-  fst qword ptr [edx + ebx]
+  mov [edx + ebx], ecx
+  mov [edx + ebx + 4], ecx
   add ebx, 8
   js @FillLoop
-  {Clear st(0)}
-  ffree st(0)
-  {Correct the stack top}
-  fincstp
   {Clear the last four bytes}
   {$IFDEF AsmCodeAlign}{$IFDEF AsmAlNoDot}align{$ELSE}.align{$ENDIF} 4{$ENDIF}
 @ClearLastDWord:
@@ -16331,9 +16444,20 @@ asm
    iteration).}
   or rbx, rcx
   jz @ClearLastQWord
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target, so only a
+   failed allocation skips the fill: rcx is -1 then.}
+  test rcx, rcx
+  jnz @Done
+  {A request for no bytes gives a rounded size of minus eight, which is not a
+   count to fill: the block is left as it is.}
+  cmp rbx, -8
+  je @Done
+{$ELSE}
   {Large blocks are already zero filled}
   cmp rbx, MaximumMediumBlockSize - BlockHeaderSize
   jae @Done
+{$ENDIF}
 
   push rdi
   push rax
@@ -16640,20 +16764,31 @@ begin
     {Try to read the FastMMLogFilePath environment variable}
     LEnvVarLength := GetEnvironmentVariableA('FastMMLogFilePath',
       @LPathOverride[0], SizeOf(LPathOverride) div SizeOf(LPathOverride[0])-1);
-    {Does the environment variable exist? If so, override the log file path.}
-    if LEnvVarLength > 0 then
+    {Does the environment variable exist? If so, override the log file path.
+     A value that does not fit the buffer is not stored, and the call then
+     returns the size it needs, which lies past the end of the buffer. Such a
+     value is ignored and the default path stays, and so is a value that
+     leaves no room in MMLogFileName for the backslash, the file name and the
+     terminator.}
+    if (LEnvVarLength > 0)
+      and (LEnvVarLength < Cardinal(SizeOf(LPathOverride) div SizeOf(LPathOverride[0]) - 1)) then
     begin
-      {Ensure that there's a trailing backslash.}
-      if LPathOverride[LEnvVarLength - 1] <> '\' then
-      begin
-        LPathOverride[LEnvVarLength] := '\';
-        Inc(LEnvVarLength);
-      end;
-      {Add the filename to the path override}
       ExtractFileName(@MMLogFileName[0], LPFileName, LFileNameLength);
-      System.Move(LPFileName^, LPathOverride[LEnvVarLength], (LFileNameLength + 1)*SizeOf(LPFileName[0]));
-      {Copy the override path back to the filename buffer}
-      System.Move(LPathOverride[0], MMLogFileName[0], SizeOf(MMLogFileName) - SizeOf(MMLogFileName[0]));
+      if (LFileNameLength >= 0)
+        and (LEnvVarLength + Cardinal(LFileNameLength) + 2 <= Cardinal(SizeOf(MMLogFileName) div SizeOf(MMLogFileName[0]))) then
+      begin
+        {Ensure that there's a trailing backslash.}
+        if LPathOverride[LEnvVarLength - 1] <> '\' then
+        begin
+          LPathOverride[LEnvVarLength] := '\';
+          Inc(LEnvVarLength);
+        end;
+        {Add the filename to the path override}
+        System.Move(LPFileName^, LPathOverride[LEnvVarLength], (LFileNameLength + 1)*SizeOf(LPFileName[0]));
+        {Copy the override path back to the filename buffer, terminator included}
+        System.Move(LPathOverride[0], MMLogFileName[0],
+          (LEnvVarLength + Cardinal(LFileNameLength) + 1)*SizeOf(MMLogFileName[0]));
+      end;
     end;
   end;
 end;
@@ -19161,7 +19296,18 @@ begin
       {Is this child node the node the class we're looking for?}
       if LPClassNode = nil then
       begin
-        {The end of the tree was reached: Add a new child node.}
+        {The end of the tree was reached. When only the last entry of the node
+         array is left, count the block under the unknown type instead: that
+         entry is kept for the unknown type, so the node count can never pass
+         MaxMemoryLogNodes.}
+        if (LClass <> 0) and (LPLogInfo^.NodeCount >= MaxMemoryLogNodes - 1) then
+        begin
+          LClass := 0;
+          LClassHashBits := 0;
+          LPParentNode := @LPLogInfo^.RootNode;
+          Continue;
+        end;
+        {Add a new child node.}
         LPClassNode := @LPLogInfo^.Nodes[LPLogInfo^.NodeCount];
         Inc(LPLogInfo^.NodeCount);
         LPParentNode^.LeftAndRightNodePointers[LChildNodeDirection] := LPClassNode;
@@ -19336,6 +19482,14 @@ begin
   LPLogInfo := VirtualAlloc(nil, SizeOf(TMemoryLogInfo), MEM_COMMIT or MEM_TOP_DOWN, PAGE_READWRITE);
   if LPLogInfo <> nil then
   begin
+{$IFDEF POSIX}
+  {$IFNDEF MACOS}
+    {The node count and the child pointers of the tree have to start at zero.
+     The work area comes from valloc here, which hands back reused heap memory
+     as it is.}
+    FillChar(LPLogInfo^, SizeOf(TMemoryLogInfo), 0);
+  {$ENDIF}
+{$ENDIF}
     try
       {Log all allocated blocks by class.}
       LCallback := {$IFDEF FPC}@{$ENDIF}LogMemoryManagerStateCallBack;
@@ -21218,14 +21372,6 @@ var
   LGroupNumber,
   LBlocksPerPool, LPreviousBlockSize: Cardinal;
   LPMediumFreeBlock: PMediumFreeBlock;
-{$IFDEF FullDebugMode}
-  {$IFDEF LoadDebugDLLDynamically}
-    {$IFDEF RestrictDebugDLLLoadPath}
-    LModuleHandle: HModule;
-    LFullFileName: array[0..MaxFileNameLengthDouble-1] of Char;
-    {$ENDIF}
-  {$ENDIF}
-{$ENDIF}
 {$IFDEF UseReleaseStack}
   LSlot: Integer;
 {$ENDIF}
@@ -22748,7 +22894,8 @@ function FastMM_LoadDebugSupportLibrary : boolean;
 {$IFDEF RestrictDebugDLLLoadPath}
 var
   LModuleHandle: HModule;
-  LFullFileName: array[0..MaxFileNameLengthDouble-1] of Char;
+  LFullFileName: array[0..MaxFileNameLengthDouble-1] of WideChar;
+  LSizeInd, LInd: Cardinal;
 {$ENDIF}
 begin
   result := False;
@@ -22763,22 +22910,34 @@ begin
     LModuleHandle := HInstance;
   {$ENDIF}
 
-  LSizeInd := GetModuleFileName(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
+  {The module path is read and the library is loaded through the wide
+   character calls on every compiler. In a single byte string a backslash
+   byte may be the second byte of a double-byte character, and a character
+   outside the system code page is replaced, so the directory found in such a
+   string is not always the module's own. The wide calls are named
+   explicitly, which also bypasses the placeholder GetModuleFileName this
+   unit declares under FreePascal. They are not implemented on Windows 95, 98
+   and Me, where no debug library is loaded while this option is on.}
+  LSizeInd := GetModuleFileNameW(LModuleHandle, @LFullFileName[0], Sizeof(LFullFileName) div SizeOf(WideChar));
+  {A name that filled the whole buffer was cut short, and the directory read
+   from it would not be the module's own, so nothing is loaded then.}
+  if LSizeInd >= Cardinal(Sizeof(LFullFileName) div SizeOf(WideChar)) then
+    LSizeInd := 0;
   while LSizeInd > 0 do
   begin
     Dec(LSizeInd);
     if LFullFileName[LSizeInd] = '\' then
       Break;
   end;
-  if (LSizeInd > 0) and (LSizeInd + Cardinal(Length(FullDebugModeLibraryName)) + 1 < Sizeof(LFullFileName) div SizeOf(Char)) then
+  if (LSizeInd > 0) and (LSizeInd + Cardinal(Length(FullDebugModeLibraryName)) + 1 < Sizeof(LFullFileName) div SizeOf(WideChar)) then
   begin
     LInd := 1;
     repeat
-      LFullFileName[LSizeInd + LInd] := FullDebugModeLibraryName[LInd];
+      LFullFileName[LSizeInd + LInd] := WideChar(Ord(FullDebugModeLibraryName[LInd]));
       Inc(LInd);
     until LInd > Cardinal(Length(FullDebugModeLibraryName));
     LFullFileName[LSizeInd + LInd] := #0;
-    FullDebugModeDLL := LoadLibrary(LFullFileName);
+    FullDebugModeDLL := LoadLibraryW(@LFullFileName[0]);
   end;
   {$ELSE}
   FullDebugModeDLL := LoadLibrary(FullDebugModeLibraryName);

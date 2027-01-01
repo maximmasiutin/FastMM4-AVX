@@ -27,12 +27,19 @@ on:
       - Tests/Simple/ConcurrentForeignPointerStressTest.dpr
       - Tests/Simple/MediumSafeUnlinkingTest.dpr
       - Tests/Simple/FpuStackTest.dpr
+      - Tests/Simple/ReallocFourGibBoundaryTest.dpr
       - Tests/check_asm_call_frames.py
       - Tests/check_readme_mirror.py
       - Tests/verify_guard_ordering.py
       - Tests/guard_order_fixtures/**
       - Tests/Simple/FullDebugModeTest.dpr
       - Tests/Simple/ReleaseStackTest.dpr
+      - Tests/Simple/LogFilePathLengthTest.dpr
+      - Tests/Simple/AllocMemLargeZeroTest.dpr
+      - Tests/Simple/LogStateWorkAreaTest.dpr
+      - Tests/Simple/LogStateNodeLimitTest.dpr
+      - Tests/Simple/LogStateFileReplaceTest.dpr
+      - Tests/Simple/DebugLibraryWidePathTest.dpr
 
   pull_request:
     branches:
@@ -60,12 +67,19 @@ on:
       - Tests/Simple/ConcurrentForeignPointerStressTest.dpr
       - Tests/Simple/MediumSafeUnlinkingTest.dpr
       - Tests/Simple/FpuStackTest.dpr
+      - Tests/Simple/ReallocFourGibBoundaryTest.dpr
       - Tests/check_asm_call_frames.py
       - Tests/check_readme_mirror.py
       - Tests/verify_guard_ordering.py
       - Tests/guard_order_fixtures/**
       - Tests/Simple/FullDebugModeTest.dpr
       - Tests/Simple/ReleaseStackTest.dpr
+      - Tests/Simple/LogFilePathLengthTest.dpr
+      - Tests/Simple/AllocMemLargeZeroTest.dpr
+      - Tests/Simple/LogStateWorkAreaTest.dpr
+      - Tests/Simple/LogStateNodeLimitTest.dpr
+      - Tests/Simple/LogStateFileReplaceTest.dpr
+      - Tests/Simple/DebugLibraryWidePathTest.dpr
 
   schedule:
     # 04:17 UTC on Sundays, which is what reaches the ten-second stress steps
@@ -251,6 +265,36 @@ jobs:
           cd $GITHUB_WORKSPACE/Tests/Simple
           fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -dDontUseASMVersion -dDEBUG -g -O- IntegerOverflowTest.dpr
           ./IntegerOverflowTest
+
+      # AllocMemLargeZeroTest: a large block returned by AllocMem has to be
+      # zero although the heap hands back a block that was used before.
+      - name: Compile and run AllocMemLargeZeroTest (Linux 64-bit)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -O4 AllocMemLargeZeroTest.dpr
+          ./AllocMemLargeZeroTest
+
+      - name: Compile and run AllocMemLargeZeroTest (Linux 64-bit, Pure Pascal)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -dDontUseASMVersion -O4 AllocMemLargeZeroTest.dpr
+          ./AllocMemLargeZeroTest
+
+      # LogStateWorkAreaTest: LogMemoryManagerStateToFile has to start from a
+      # cleared work area although the heap hands back a block used before.
+      - name: Compile and run LogStateWorkAreaTest (Linux 64-bit)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -O4 LogStateWorkAreaTest.dpr
+          ./LogStateWorkAreaTest
+
+      # LogStateFileReplaceTest: LogMemoryManagerStateToFile has to replace a
+      # state file left by an earlier call, as it does on Windows.
+      - name: Compile and run LogStateFileReplaceTest (Linux 64-bit)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -O4 LogStateFileReplaceTest.dpr
+          ./LogStateFileReplaceTest
 
       # =========================================================================
       # Advanced Tests - Linux (AVX-512 enabled via FastMM4_AVX512_Linux.o)
@@ -785,6 +829,17 @@ jobs:
           cd $Env:GITHUB_WORKSPACE/Tests/Simple
           & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-dPurePascal', '-dIgnoreMemoryAllocatedBefore', '-O4', 'SimpleTest.dpr')
 
+      # A 32-bit PurePascal program has to start: the record layout check in
+      # InitializeMemoryManager ends it with runtime error 207 when the pool
+      # header and the block type disagree on the offset of their shared fields.
+      - name: Compile and run SimpleTest 32-bit with -dPurePascal (SynchroVar32bit path)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\SimpleTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-dPurePascal', '-dIgnoreMemoryAllocatedBefore', '-O4', 'SimpleTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\SimpleTest.exe'
+
       - name: Compile and run AdvancedTest 64-bit (PurePascal)
         run: |
           cd $Env:GITHUB_WORKSPACE/Tests/Advanced
@@ -980,6 +1035,122 @@ jobs:
           & '.\FullDebugModeTest.exe' modify-after-free
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\FullDebugModeTest.exe' corrupt-footer
+
+      # AllocMemLargeZeroTest: Windows zero fills a large block itself, so the
+      # symbol is set by hand to run the assembly clearing code of AllocMem.
+
+      - name: Compile and run AllocMemLargeZeroTest (32-bit, clearing forced)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\AllocMemLargeZeroTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-dClearLargeBlocksInAllocMem', '-O4', 'AllocMemLargeZeroTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\AllocMemLargeZeroTest.exe'
+
+      - name: Compile and run AllocMemLargeZeroTest (64-bit, clearing forced)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\AllocMemLargeZeroTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-dClearLargeBlocksInAllocMem', '-O4', 'AllocMemLargeZeroTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\AllocMemLargeZeroTest.exe'
+
+      # LogStateNodeLimitTest: LogMemoryManagerStateToFile with more block
+      # types than its node array holds. Class detection exists on Delphi only,
+      # so under FreePascal the run covers the state log of 110000 blocks and
+      # not the limit itself.
+
+      - name: Compile and run LogStateNodeLimitTest (32-bit)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\LogStateNodeLimitTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-O4', 'LogStateNodeLimitTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\LogStateNodeLimitTest.exe'
+
+      - name: Compile and run LogStateNodeLimitTest (64-bit)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\LogStateNodeLimitTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-O4', 'LogStateNodeLimitTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\LogStateNodeLimitTest.exe'
+
+      # BorlndMMLeakWrapperTest: the expected-leak routines of the replacement
+      # BorlndMM unit have to forward to the memory manager and return. The
+      # unit includes FastMM4Options.inc, hence the include path. A routine
+      # that calls itself can compile to an endless loop, so each step is
+      # bounded.
+
+      - name: Compile and run BorlndMMLeakWrapperTest (32-bit)
+        timeout-minutes: 5
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-Fi../..', '-O4', 'BorlndMMLeakWrapperTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\BorlndMMLeakWrapperTest.exe'
+
+      - name: Compile and run BorlndMMLeakWrapperTest (64-bit)
+        timeout-minutes: 5
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-Fi../..', '-O4', 'BorlndMMLeakWrapperTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\BorlndMMLeakWrapperTest.exe'
+
+      - name: Compile and run BorlndMMLeakWrapperTest (32-bit, no leak reporting)
+        timeout-minutes: 5
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-Fi../..', '-dDisableMemoryLeakReporting', '-O4', 'BorlndMMLeakWrapperTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\BorlndMMLeakWrapperTest.exe'
+
+      # LogFilePathLengthTest: walks the FastMMLogFilePath environment variable
+      # across the sizes of the two buffers in SetDefaultMMLogFileName. The
+      # debug DLL is loaded dynamically, so the build needs no DLL beside it.
+
+      - name: Compile and run LogFilePathLengthTest (32-bit FullDebugMode)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\LogFilePathLengthTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-dFullDebugMode', '-dLoadDebugDLLDynamically', '-dNoMessageBoxes', '-O4', 'LogFilePathLengthTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\LogFilePathLengthTest.exe'
+
+      - name: Compile and run LogFilePathLengthTest (64-bit FullDebugMode)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\LogFilePathLengthTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-dFullDebugMode', '-dLoadDebugDLLDynamically', '-dNoMessageBoxes', '-O4', 'LogFilePathLengthTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\LogFilePathLengthTest.exe'
+
+      # DebugLibraryWidePathTest: the debug DLL has to load from the directory
+      # of a module whose path holds a character outside the ANSI code page.
+      # The test copies itself and the DLL into such a directory and runs the
+      # copy, so the DLL has to lie beside the program.
+
+      - name: Compile and run DebugLibraryWidePathTest (32-bit FullDebugMode)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\DebugLibraryWidePathTest.exe
+          Copy-Item "$Env:GITHUB_WORKSPACE/FullDebugMode DLL/Precompiled/FastMM_FullDebugMode.dll" .
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-dFullDebugMode', '-dLoadDebugDLLDynamically', '-dNoMessageBoxes', '-O4', 'DebugLibraryWidePathTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\DebugLibraryWidePathTest.exe'
+
+      - name: Compile and run DebugLibraryWidePathTest (64-bit FullDebugMode)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\DebugLibraryWidePathTest.exe
+          Copy-Item "$Env:GITHUB_WORKSPACE/FullDebugMode DLL/Precompiled/FastMM_FullDebugMode64.dll" .
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-dFullDebugMode', '-dLoadDebugDLLDynamically', '-dNoMessageBoxes', '-O4', 'DebugLibraryWidePathTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\DebugLibraryWidePathTest.exe'
 
       # ReleaseStackTest: UseReleaseStack in the default critical-section
       # builds, on the lock-byte path and on the EnterCriticalSection path.
@@ -1376,3 +1547,43 @@ jobs:
           & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-O4', 'FpuStackTest.dpr')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\FpuStackTest.exe'
+
+      # DisableERMS takes the rep movsb path out of the 32-bit variable size
+      # movers and the rep stosb path out of the 32-bit FastAllocMem, so the
+      # code a CPU without ERMS runs is checked whatever CPU the runner has.
+      # The movers fail this step if they go back to MMX, whose emms empties
+      # the x87 stack of the caller.
+      - name: Compile and run FpuStackTest 32-bit (no ERMS, guards the movers and the AllocMem zero fill)
+        timeout-minutes: 2
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\FpuStackTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-dDisableERMS', '-O4', 'FpuStackTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\FpuStackTest.exe'
+
+      # =========================================================================
+      # ReallocFourGibBoundaryTest: a medium block moved onto a multiple of 4 GiB
+      # keeps its contents. FreePascal compiles the Pascal FastReallocMem on
+      # 64-bit targets, so this run checks that routine; the assembly routine
+      # that carried the defect is reached only by a 64-bit Delphi build, which
+      # is run locally. DisableAVX gives the 16 byte alignment without which no
+      # block can sit on the multiple.
+      # =========================================================================
+      - name: Compile and run ReallocFourGibBoundaryTest 64-bit
+        timeout-minutes: 2
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\ReallocFourGibBoundaryTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-dDisableAVX', '-dDisableAVX512', '-O4', 'ReallocFourGibBoundaryTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\ReallocFourGibBoundaryTest.exe' strict
+
+      - name: Compile and run ReallocFourGibBoundaryTest 32-bit (reports that it skipped)
+        timeout-minutes: 2
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\ReallocFourGibBoundaryTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-O4', 'ReallocFourGibBoundaryTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\ReallocFourGibBoundaryTest.exe' strict
