@@ -6678,7 +6678,9 @@ end;
 
 
 {$IFNDEF PurePascal}
+{$IFDEF EnableERMS}
 procedure MoveWithErmsNoAVX(const ASource; var ADest; ACount: NativeInt); forward;
+{$ENDIF}
 
 
 {Variable size move procedure: Rounds ACount up to the next multiple of 16 less
@@ -6688,10 +6690,12 @@ procedure MoveWithErmsNoAVX(const ASource; var ADest; ACount: NativeInt); forwar
 procedure MoveX16LP(const ASource; var ADest; ACount: NativeInt); assembler;
 asm
 {$IFDEF 32BIT}
+{$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
   jz @NoERMS
   call MoveWithErmsNoAVX
   jmp  @Finish
+{$ENDIF}
 @NoERMS:
   {Make the counter negative based: The last 12 bytes are moved separately}
   sub ecx, 12
@@ -7609,10 +7613,12 @@ end;
 procedure MoveX8LP(const ASource; var ADest; ACount: NativeInt); assembler; {$IFDEF fpc64BIT}  nostackframe; {$ENDIF}
 asm
 {$IFDEF 32BIT}
+{$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
   jz @NoERMS
   call MoveWithErmsNoAVX
   jmp @Finish
+{$ENDIF}
 
 @NoERMS:
   {Make the counter negative based: The last 4 bytes are moved separately}
@@ -16114,8 +16120,9 @@ so ew save RCX and RDX}
   mov rcx, rax
   call FastGetMem
   mov rdx, rbx
-  {Success?}
-  test eax, eax
+  {Success? The whole pointer is tested: a block placed on a multiple of
+   4 GiB has a zero low half, and testing eax alone took it for a failure.}
+  test rax, rax
   jz @Done
   {$IFDEF DEBUG}
   test eax, AlignmentMask
@@ -16240,7 +16247,7 @@ asm
   lea edx, [eax + ebx]
   {ebx = $ffffffff if no block could be allocated, otherwise size rounded down
    to previous multiple of 4. If ebx = 0 then the block size is 1..4 bytes and
-   the FPU based clearing loop should not be used (since it clears 8 bytes per
+   the clearing loop should not be used (since it clears 8 bytes per
    iteration).}
   or ebx, ecx
   jz @ClearLastDWord
@@ -16248,7 +16255,7 @@ asm
   cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
   jae @Done
 
-
+{$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
   jz @NoERMS
 
@@ -16264,25 +16271,22 @@ asm
   pop  eax
   pop  edi
   jmp  @Done
-
-
+{$ENDIF}
 
 @NoERMS:
   {Make the counter negative based}
   neg ebx
-  {Load zero into st(0)}
-  fldz
   {Clear groups of 8 bytes. Block sizes are always four less than a multiple
-   of 8.}
+   of 8. The zero comes from ecx, which is zero here because the block was
+   allocated. The loop used to store st(0) after an fldz, which fails when the
+   caller has all eight x87 registers in use: the load then leaves the
+   indefinite value on top and the block was filled with that instead of zero.}
   {$IFDEF AsmCodeAlign}{$IFDEF AsmAlNoDot}align{$ELSE}.align{$ENDIF} 16{$ENDIF}
 @FillLoop:
-  fst qword ptr [edx + ebx]
+  mov [edx + ebx], ecx
+  mov [edx + ebx + 4], ecx
   add ebx, 8
   js @FillLoop
-  {Clear st(0)}
-  ffree st(0)
-  {Correct the stack top}
-  fincstp
   {Clear the last four bytes}
   {$IFDEF AsmCodeAlign}{$IFDEF AsmAlNoDot}align{$ELSE}.align{$ENDIF} 4{$ENDIF}
 @ClearLastDWord:
