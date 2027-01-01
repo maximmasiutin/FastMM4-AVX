@@ -142,6 +142,20 @@ asm
   fstsw ax
 end;
 
+{The tag word says which of the eight registers hold a value, two bits each,
+ which the stack pointer alone does not: a routine that resets the x87 state
+ leaves the pointer at zero and every register empty. fnstenv writes the 28
+ byte protected mode environment, with the tag word at offset 8, and masks
+ every exception as it does so, so the control word it saved is loaded back.}
+function FpuTagWord: Word; assembler;
+asm
+  sub   esp, 28
+  fnstenv [esp]
+  fldcw word ptr [esp]
+  movzx eax, word ptr [esp + 8]
+  add   esp, 28
+end;
+
 procedure FpuReset; assembler;
 asm
   fninit
@@ -256,13 +270,14 @@ var
   LBlock: Pointer;
   LBytes: PByteArray;
   LSize, LIndex, LDirtyBlocks: Integer;
-  LBefore, LAfter, LStatus: Word;
-  LTopBefore, LTopMoved: Integer;
+  LBefore, LAfter, LStatus, LTagBefore: Word;
+  LTopBefore, LTopMoved, LTagChanged: Integer;
   LSavedControlWord: Word;
 begin
   Say('AllocMem zero fill with all eight x87 registers in use');
   LDirtyBlocks := 0;
   LTopMoved := 0;
+  LTagChanged := 0;
   LAfter := 0;
   LSavedControlWord := FpuControlWord;
 
@@ -282,8 +297,13 @@ begin
        compilers, whose memory manager record has no AllocMem entry, so there
        it is a GetMem and a FillChar and never reaches the routine under test.}
       FpuInitAndPushEight;
+      LTagBefore := FpuTagWord;
       LBlock := FastAllocMem(LSize);
       LStatus := FpuStatusWord;
+      {A zero fill that emptied the stack first would leave the pointer at
+       zero and no fault flagged, so the registers themselves are compared.}
+      if FpuTagWord <> LTagBefore then
+        Inc(LTagChanged);
       {The flags are sticky only until the next fninit, so they are collected
        call by call.}
       LAfter := LAfter or LStatus;
@@ -313,6 +333,7 @@ begin
   if LDirtyBlocks <> 0 then
     SayValue('        blocks not zero filled: ', LDirtyBlocks);
   Check(LTopMoved = 0, 'the stack pointer is where it was after every call');
+  Check(LTagChanged = 0, 'all eight registers still hold their values after every call');
   Check((LAfter and $0040) = 0, 'no stack fault is flagged');
   Check((LAfter and $0001) = 0, 'no invalid operation is flagged');
   Check(FpuControlWord = LSavedControlWord, 'the control word is back as the runtime set it');
