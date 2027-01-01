@@ -1379,10 +1379,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\FpuStackTest.exe'
 
-      # DisableERMS takes the rep stosb path out of the 32-bit FastAllocMem, so
-      # the zero fill loop that used the x87 stack runs whatever CPU the runner
-      # has.
-      - name: Compile and run FpuStackTest 32-bit (no ERMS, guards the AllocMem zero fill)
+      # DisableERMS takes the rep movsb path out of the 32-bit variable size
+      # movers and the rep stosb path out of the 32-bit FastAllocMem, so the
+      # code a CPU without ERMS runs is checked whatever CPU the runner has.
+      # The movers fail this step if they go back to MMX, whose emms empties
+      # the x87 stack of the caller.
+      - name: Compile and run FpuStackTest 32-bit (no ERMS, guards the movers and the AllocMem zero fill)
         timeout-minutes: 2
         run: |
           cd $Env:GITHUB_WORKSPACE/Tests/Simple

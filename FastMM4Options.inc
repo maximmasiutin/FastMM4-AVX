@@ -559,13 +559,16 @@ Combine it with the two options below for further fine-tuning.}
 
 {--------------------------Instruction Set Options----------------------------}
 
-{Set this option to enable the use of MMX instructions. Disabling this option
- will result in a slight performance hit, but will enable compatibility with
- AMD K5, Pentium I and earlier CPUs. MMX is currently only used in the variable
+{Set this option to enable the use of MMX instructions in the 32-bit variable
  size move routines, so if UseCustomVariableSizeMoveRoutines is not set then
- this option has no effect.}
+ this option has no effect. It is off by default, as it is in the original
+ FastMM4: the MMX registers are the x87 registers, and the emms that ends an
+ MMX move marks all eight of them empty, so a caller that holds values on the
+ x87 stack across a reallocation loses them. With the option off, a CPU without
+ ERMS is served by rep movsd, which touches no floating point state and also
+ runs on AMD K5, Pentium I and earlier CPUs.}
 
-{$define EnableMMX}
+{.$define EnableMMX}
 
 
 {$ifndef DontForceMMX}
@@ -573,7 +576,7 @@ Combine it with the two options below for further fine-tuning.}
   {Set this option (ForceMMX) to force the use of MMX instructions without checking
    whether the CPU supports it. If this option is disabled then the CPU will be
    checked for compatibility first, and if MMX is not supported it will fall
-   back to the FPU move code. Has no effect unless EnableMMX is also set.}
+   back to the rep movsd code. Has no effect unless EnableMMX is also set.}
   {$define ForceMMX}
 
 {$endif}
