@@ -2437,14 +2437,14 @@ uses
   {$ENDIF}
 {$ELSE}
   {$IFDEF MACOS}
-  Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, FastMM_OSXUtil,
+  Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, Posix.Errno, FastMM_OSXUtil,
   {$ELSE}
     {$IFDEF fpc}
   BaseUnix,
     {$ELSE}
        {$IFDEF LINUX}
         // Modern Delphi (LLVM) on Linux uses Posix.* units, not Libc
-        Posix.SysTypes, Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread,
+        Posix.SysTypes, Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, Posix.Errno,
       {$ELSE}
         // Fallback for old Kylix or strictly legacy targets expecting Libc
         Libc,
@@ -4661,8 +4661,9 @@ begin
     PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAccessRights));
   {An existing file is replaced, as CREATE_ALWAYS replaces it on Windows. The
    name is removed and created again instead of being opened, so O_EXCL still
-   refuses to write through a symbolic link.}
-  if Result = INVALID_HANDLE_VALUE then
+   refuses to write through a symbolic link. Any other failure leaves the file
+   that is there alone.}
+  if (Result = INVALID_HANDLE_VALUE) and (errno = EEXIST) then
   begin
     unlink(PAnsiChar(LName));
     Result := THandle({$IFDEF MACOS}__open{$ELSE}open{$ENDIF}(
@@ -4709,8 +4710,9 @@ begin
   Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
   {An existing file is replaced, as CREATE_ALWAYS replaces it on Windows. The
    name is removed and created again instead of being opened, so O_EXCL still
-   refuses to write through a symbolic link.}
-  if Result = INVALID_HANDLE_VALUE then
+   refuses to write through a symbolic link. Any other failure leaves the file
+   that is there alone.}
+  if (Result = INVALID_HANDLE_VALUE) and (fpgeterrno = ESysEEXIST) then
   begin
     fpunlink(PAnsiChar(LName));
     Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
