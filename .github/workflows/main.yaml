@@ -1076,6 +1076,39 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\LogStateNodeLimitTest.exe'
 
+      # BorlndMMLeakWrapperTest: the expected-leak routines of the replacement
+      # BorlndMM unit have to forward to the memory manager and return. The
+      # unit includes FastMM4Options.inc, hence the include path. A routine
+      # that calls itself can compile to an endless loop, so each step is
+      # bounded.
+
+      - name: Compile and run BorlndMMLeakWrapperTest (32-bit)
+        timeout-minutes: 5
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-Fi../..', '-O4', 'BorlndMMLeakWrapperTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\BorlndMMLeakWrapperTest.exe'
+
+      - name: Compile and run BorlndMMLeakWrapperTest (64-bit)
+        timeout-minutes: 5
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-Fi../..', '-O4', 'BorlndMMLeakWrapperTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\BorlndMMLeakWrapperTest.exe'
+
+      - name: Compile and run BorlndMMLeakWrapperTest (32-bit, no leak reporting)
+        timeout-minutes: 5
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\BorlndMMLeakWrapperTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-Fi../..', '-dDisableMemoryLeakReporting', '-O4', 'BorlndMMLeakWrapperTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\BorlndMMLeakWrapperTest.exe'
+
       # LogFilePathLengthTest: walks the FastMMLogFilePath environment variable
       # across the sizes of the two buffers in SetDefaultMMLogFileName. The
       # debug DLL is loaded dynamically, so the build needs no DLL beside it.
