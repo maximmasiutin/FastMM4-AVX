@@ -1480,6 +1480,10 @@ interface
     {$undef FullDebugMode}
     {$undef LogErrorsToFile}
     {$undef LogMemoryLeakDetailToFile}
+    {Large blocks come from valloc here, which hands back reused heap memory
+     as it is, so AllocMem has to clear a large block itself. The symbol may
+     also be set by hand on any other target.}
+    {$define ClearLargeBlocksInAllocMem}
   {$ENDIF}
   {$undef ShareMM}
   {$undef AttemptToUseSharedMM}
@@ -16210,6 +16214,26 @@ end;
 {$ENDIF}
 {$ENDIF FastReallocMemNeedAssemberCode}
 
+{$IFDEF ClearLargeBlocksInAllocMem}
+{$IFNDEF ASMVersion}
+{Fills a block with zeroes piece by piece. The count that FillChar takes is
+ signed, so on a 32-bit target a block of 2 GB or more does not fit into one
+ call.}
+procedure ClearAllocMemBlock(APBlock: Pointer; ASize: NativeUInt);
+const
+  CClearPieceSize = $40000000;
+begin
+  while ASize > CClearPieceSize do
+  begin
+    FillChar(APBlock^, CClearPieceSize, 0);
+    APBlock := Pointer(NativeUInt(APBlock) + CClearPieceSize);
+    Dec(ASize, CClearPieceSize);
+  end;
+  FillChar(APBlock^, ASize, 0);
+end;
+{$ENDIF}
+{$ENDIF}
+
 {Allocates a block and fills it with zeroes}
 function FastAllocMem(ASize: {$IFDEF XE2AndUp}NativeInt{$ELSE}{$IFDEF fpc} NativeUInt{$ELSE}Cardinal{$ENDIF}{$ENDIF}): Pointer;
 {$IFNDEF ASMVersion}
@@ -16222,9 +16246,15 @@ var
 begin
   {DebugAllocMem does not call FastAllocMem so in this case we can ignore returned collector.}
   Result := FastGetMem(ASize{$IFDEF LogLockContention}{$IFDEF FullDebugMode}, LCollector{$ENDIF}{$ENDIF});
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target.}
+  if Result <> nil then
+    ClearAllocMemBlock(Result, NativeUInt(ASize));
+{$ELSE}
   {Large blocks are already zero filled}
   if (Result <> nil) and (ASize <= (MaximumMediumBlockSize - BlockHeaderSize)) then
     FillChar(Result^, ASize, 0);
+{$ENDIF}
 end;
 {$ELSE}
 {$IFDEF 32BIT}
@@ -16254,9 +16284,39 @@ asm
    iteration).}
   or ebx, ecx
   jz @ClearLastDWord
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target, so only a
+   failed allocation skips the fill: ecx is $ffffffff then.}
+  test ecx, ecx
+  jnz @Done
+  {A request for no bytes gives a rounded size of minus four, which is not a
+   count to fill: the block is left as it is.}
+  cmp ebx, -4
+  je @Done
+  cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
+  jb @NotLargeBlock
+  {A large block is cleared by a string store, whose counter is unsigned: the
+   loop below counts up from a negated size and would stop at once for a
+   block of 2GB or more. ebx is a multiple of four.}
+  push edi
+  push eax
+  xor  eax, eax
+  mov  edi, edx
+  sub  edi, ebx
+  mov  ecx, ebx
+  shr  ecx, 2
+  cld
+  rep  stosd
+  mov  [edi], eax // clear last 4 bytes
+  pop  eax
+  pop  edi
+  jmp  @Done
+@NotLargeBlock:
+{$ELSE}
   {Large blocks are already zero filled}
   cmp ebx, MaximumMediumBlockSize - BlockHeaderSize
   jae @Done
+{$ENDIF}
 
 {$IFDEF EnableERMS}
   test FastMMCpuFeaturesA, FastMMCpuFeatureERMS
@@ -16334,9 +16394,20 @@ asm
    iteration).}
   or rbx, rcx
   jz @ClearLastQWord
+{$IFDEF ClearLargeBlocksInAllocMem}
+  {A large block is not zero filled by the system on this target, so only a
+   failed allocation skips the fill: rcx is -1 then.}
+  test rcx, rcx
+  jnz @Done
+  {A request for no bytes gives a rounded size of minus eight, which is not a
+   count to fill: the block is left as it is.}
+  cmp rbx, -8
+  je @Done
+{$ELSE}
   {Large blocks are already zero filled}
   cmp rbx, MaximumMediumBlockSize - BlockHeaderSize
   jae @Done
+{$ENDIF}
 
   push rdi
   push rax
@@ -19350,6 +19421,14 @@ begin
   LPLogInfo := VirtualAlloc(nil, SizeOf(TMemoryLogInfo), MEM_COMMIT or MEM_TOP_DOWN, PAGE_READWRITE);
   if LPLogInfo <> nil then
   begin
+{$IFDEF POSIX}
+  {$IFNDEF MACOS}
+    {The node count and the child pointers of the tree have to start at zero.
+     The work area comes from valloc here, which hands back reused heap memory
+     as it is.}
+    FillChar(LPLogInfo^, SizeOf(TMemoryLogInfo), 0);
+  {$ENDIF}
+{$ENDIF}
     try
       {Log all allocated blocks by class.}
       LCallback := {$IFDEF FPC}@{$ENDIF}LogMemoryManagerStateCallBack;

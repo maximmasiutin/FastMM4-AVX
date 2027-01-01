@@ -35,6 +35,8 @@ on:
       - Tests/Simple/FullDebugModeTest.dpr
       - Tests/Simple/ReleaseStackTest.dpr
       - Tests/Simple/LogFilePathLengthTest.dpr
+      - Tests/Simple/AllocMemLargeZeroTest.dpr
+      - Tests/Simple/LogStateWorkAreaTest.dpr
 
   pull_request:
     branches:
@@ -70,6 +72,8 @@ on:
       - Tests/Simple/FullDebugModeTest.dpr
       - Tests/Simple/ReleaseStackTest.dpr
       - Tests/Simple/LogFilePathLengthTest.dpr
+      - Tests/Simple/AllocMemLargeZeroTest.dpr
+      - Tests/Simple/LogStateWorkAreaTest.dpr
 
   schedule:
     # 04:17 UTC on Sundays, which is what reaches the ten-second stress steps
@@ -255,6 +259,28 @@ jobs:
           cd $GITHUB_WORKSPACE/Tests/Simple
           fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -dDontUseASMVersion -dDEBUG -g -O- IntegerOverflowTest.dpr
           ./IntegerOverflowTest
+
+      # AllocMemLargeZeroTest: a large block returned by AllocMem has to be
+      # zero although the heap hands back a block that was used before.
+      - name: Compile and run AllocMemLargeZeroTest (Linux 64-bit)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -O4 AllocMemLargeZeroTest.dpr
+          ./AllocMemLargeZeroTest
+
+      - name: Compile and run AllocMemLargeZeroTest (Linux 64-bit, Pure Pascal)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -dDontUseASMVersion -O4 AllocMemLargeZeroTest.dpr
+          ./AllocMemLargeZeroTest
+
+      # LogStateWorkAreaTest: LogMemoryManagerStateToFile has to start from a
+      # cleared work area although the heap hands back a block used before.
+      - name: Compile and run LogStateWorkAreaTest (Linux 64-bit)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -O4 LogStateWorkAreaTest.dpr
+          ./LogStateWorkAreaTest
 
       # =========================================================================
       # Advanced Tests - Linux (AVX-512 enabled via FastMM4_AVX512_Linux.o)
@@ -984,6 +1010,25 @@ jobs:
           & '.\FullDebugModeTest.exe' modify-after-free
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\FullDebugModeTest.exe' corrupt-footer
+
+      # AllocMemLargeZeroTest: Windows zero fills a large block itself, so the
+      # symbol is set by hand to run the assembly clearing code of AllocMem.
+
+      - name: Compile and run AllocMemLargeZeroTest (32-bit, clearing forced)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\AllocMemLargeZeroTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-dClearLargeBlocksInAllocMem', '-O4', 'AllocMemLargeZeroTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\AllocMemLargeZeroTest.exe'
+
+      - name: Compile and run AllocMemLargeZeroTest (64-bit, clearing forced)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\AllocMemLargeZeroTest.exe
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-dClearLargeBlocksInAllocMem', '-O4', 'AllocMemLargeZeroTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\AllocMemLargeZeroTest.exe'
 
       # LogFilePathLengthTest: walks the FastMMLogFilePath environment variable
       # across the sizes of the two buffers in SetDefaultMMLogFileName. The
