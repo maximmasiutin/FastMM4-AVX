@@ -2923,6 +2923,13 @@ type
      which aligns to offset 16. Add padding here to match that offset.}
     ReservedPoolAlign: Pointer;
   {$ENDIF}
+  {$IFDEF 32BIT}
+    {The same on 32-bit: the 4-byte lock field puts NextPartiallyFreePool of
+     TSmallBlockType at offset 12, so pad this record to that offset. The
+     Reserved2 field below is left out in exchange, which keeps the size at
+     32 bytes.}
+    ReservedPoolAlign: Cardinal;
+  {$ENDIF}
 {$ENDIF}
     {The next and previous pool that has free blocks of this size. Do not
      change the position of these two fields: They must be at the same offsets
@@ -2935,7 +2942,13 @@ type
     {The number of blocks allocated in this pool.}
     BlocksInUse: Cardinal;
     {Padding}
+{$IFDEF 64BIT}
     Reserved2: Cardinal;
+{$ELSE}
+  {$IFNDEF SynchroVar32BIT}
+    Reserved2: Cardinal;
+  {$ENDIF}
+{$ENDIF}
     {The pool pointer and flags of the first block}
     FirstBlockPoolPointerAndFlags: NativeUInt;
 {$IFDEF 64BIT}
@@ -19246,7 +19259,18 @@ begin
       {Is this child node the node the class we're looking for?}
       if LPClassNode = nil then
       begin
-        {The end of the tree was reached: Add a new child node.}
+        {The end of the tree was reached. When only the last entry of the node
+         array is left, count the block under the unknown type instead: that
+         entry is kept for the unknown type, so the node count can never pass
+         MaxMemoryLogNodes.}
+        if (LClass <> 0) and (LPLogInfo^.NodeCount >= MaxMemoryLogNodes - 1) then
+        begin
+          LClass := 0;
+          LClassHashBits := 0;
+          LPParentNode := @LPLogInfo^.RootNode;
+          Continue;
+        end;
+        {Add a new child node.}
         LPClassNode := @LPLogInfo^.Nodes[LPLogInfo^.NodeCount];
         Inc(LPLogInfo^.NodeCount);
         LPParentNode^.LeftAndRightNodePointers[LChildNodeDirection] := LPClassNode;
