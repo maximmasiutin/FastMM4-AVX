@@ -53,7 +53,8 @@ var
   LBig, LBlock, LGuard, LFront: Pointer;
   LSlot: PAnsiChar;
   LOffset, LIndex: Integer;
-  LChanged: Boolean;
+  LChanged, LLogged: Boolean;
+  LStateFile: file;
 
 begin
   WriteLn('work area of LogMemoryManagerStateToFile');
@@ -79,8 +80,14 @@ begin
   FreeMem(LBlock);
   {A later allocation takes the front of the freed block.}
   GetMem(LFront, 512 * 1024);
-  if not LogMemoryManagerStateToFile(CStateFileName, '') then
-    WriteLn('  note  the state file could not be written');
+  {The routine does not replace an existing file on every target, so a state
+   file left by an earlier run is removed first.}
+  Assign(LStateFile, CStateFileName);
+  {$I-}
+  Erase(LStateFile);
+  {$I+}
+  LIndex := IOResult;
+  LLogged := LogMemoryManagerStateToFile(CStateFileName, '');
   LChanged := False;
   for LIndex := 0 to 7 do
     if GVictim[LIndex] <> nil then
@@ -90,6 +97,11 @@ begin
   if LChanged then
   begin
     WriteLn('  FAIL  a variable outside the work area was written');
+    ExitCode := TEST_FAILED;
+  end
+  else if not LLogged then
+  begin
+    WriteLn('  FAIL  the state could not be logged');
     ExitCode := TEST_FAILED;
   end
   else

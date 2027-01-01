@@ -16214,6 +16214,26 @@ end;
 {$ENDIF}
 {$ENDIF FastReallocMemNeedAssemberCode}
 
+{$IFDEF ClearLargeBlocksInAllocMem}
+{$IFNDEF ASMVersion}
+{Fills a block with zeroes piece by piece. The count that FillChar takes is
+ signed, so on a 32-bit target a block of 2 GB or more does not fit into one
+ call.}
+procedure ClearAllocMemBlock(APBlock: Pointer; ASize: NativeUInt);
+const
+  CClearPieceSize = $40000000;
+begin
+  while ASize > CClearPieceSize do
+  begin
+    FillChar(APBlock^, CClearPieceSize, 0);
+    APBlock := Pointer(NativeUInt(APBlock) + CClearPieceSize);
+    Dec(ASize, CClearPieceSize);
+  end;
+  FillChar(APBlock^, ASize, 0);
+end;
+{$ENDIF}
+{$ENDIF}
+
 {Allocates a block and fills it with zeroes}
 function FastAllocMem(ASize: {$IFDEF XE2AndUp}NativeInt{$ELSE}{$IFDEF fpc} NativeUInt{$ELSE}Cardinal{$ENDIF}{$ENDIF}): Pointer;
 {$IFNDEF ASMVersion}
@@ -16229,7 +16249,7 @@ begin
 {$IFDEF ClearLargeBlocksInAllocMem}
   {A large block is not zero filled by the system on this target.}
   if Result <> nil then
-    FillChar(Result^, ASize, 0);
+    ClearAllocMemBlock(Result, NativeUInt(ASize));
 {$ELSE}
   {Large blocks are already zero filled}
   if (Result <> nil) and (ASize <= (MaximumMediumBlockSize - BlockHeaderSize)) then
