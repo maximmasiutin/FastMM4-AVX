@@ -9,7 +9,7 @@ and FreePascal compiler support.
 
 Written by Maxim Masiutin <maxim@masiutin.com>
 
-Version: 1.0.15 (26 August 2026)
+Version: 1.0.16 (2 January 2027)
 
 ## Compiler Support
 
@@ -303,6 +303,16 @@ along with FastMM4-AVX (see license_lgpl.txt and license_gpl.txt)
 If not, see <http://www.gnu.org/licenses/>.
 
 FastMM4-AVX Version History:
+
+- 1.0.16 (2 January 2027) Security: a module compiled with
+  AttemptToUseSharedMM, which is off by default, now checks that a shared
+  memory manager belongs to a loaded module of its own process before
+  installing it; rebuild every module that uses this option. Found and fixed
+  by Maxim Masiutin, Advanced Data Security Solutions. Fixed: the
+  FullDebugMode DLL is loaded only from the directory of the module, a long
+  FastMMLogFilePath is ignored, AllocMem clears large blocks on Linux,
+  UseReleaseStack works again, and the 32-bit code no longer empties the x87
+  stack. EnableMMX is now off by default.
 
 - 1.0.15 (26 August 2026) Fixed: FreePascal Win64 assembly calls had a
   misaligned stack; RSI and RDI are now saved across calls on Linux. Added:
