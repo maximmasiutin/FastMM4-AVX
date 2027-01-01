@@ -2437,14 +2437,14 @@ uses
   {$ENDIF}
 {$ELSE}
   {$IFDEF MACOS}
-  Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, FastMM_OSXUtil,
+  Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, Posix.Errno, FastMM_OSXUtil,
   {$ELSE}
     {$IFDEF fpc}
   BaseUnix,
     {$ELSE}
        {$IFDEF LINUX}
         // Modern Delphi (LLVM) on Linux uses Posix.* units, not Libc
-        Posix.SysTypes, Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread,
+        Posix.SysTypes, Posix.Stdlib, Posix.Unistd, Posix.Fcntl, Posix.PThread, Posix.Errno,
       {$ELSE}
         // Fallback for old Kylix or strictly legacy targets expecting Libc
         Libc,
@@ -4653,9 +4653,22 @@ const
   INVALID_HANDLE_VALUE = THandle(-1);
 
 function FileCreate(const FileName: string): THandle;
+var
+  LName: UTF8String;
 begin
+  LName := UTF8String(FileName);
   Result := THandle({$IFDEF MACOS}__open{$ELSE}open{$ENDIF}(
-    PAnsiChar(UTF8String(FileName)), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAccessRights));
+    PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAccessRights));
+  {An existing file is replaced, as CREATE_ALWAYS replaces it on Windows. The
+   name is removed and created again instead of being opened, so O_EXCL still
+   refuses to write through a symbolic link. Any other failure leaves the file
+   that is there alone.}
+  if (Result = INVALID_HANDLE_VALUE) and (errno = EEXIST) then
+  begin
+    unlink(PAnsiChar(LName));
+    Result := THandle({$IFDEF MACOS}__open{$ELSE}open{$ENDIF}(
+      PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAccessRights));
+  end;
 end;
 
 {$ENDIF}
@@ -4690,8 +4703,28 @@ const
   FileAcc = (S_IRUSR or S_IWUSR or S_IRGRP or S_IWGRP or S_IROTH or S_IWOTH);
 
 function FileCreate(const FileName: string): THandle;
+var
+  LName: UTF8String;
+  LStat: TStat;
+  LMode: Cardinal;
 begin
-  Result := THandle(fpopen(PAnsiChar(UTF8String(FileName)), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
+  LName := UTF8String(FileName);
+  Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
+  {An existing file is replaced, as CREATE_ALWAYS replaces it on Windows. The
+   name is removed and created again instead of being opened, so O_EXCL still
+   refuses to write through a symbolic link. Any other failure leaves the file
+   that is there alone.}
+  if (Result = INVALID_HANDLE_VALUE) and (fpgeterrno = ESysEEXIST) then
+  begin
+    {A regular file hands its permission bits to the file that replaces it,
+     so a file its owner restricted does not come back readable by others.
+     The umask still applies, which can only narrow them further.}
+    LMode := FileAcc;
+    if (fpLstat(PAnsiChar(LName), @LStat) = 0) and fpS_ISREG(LStat.st_mode) then
+      LMode := LStat.st_mode and $1FF;
+    fpunlink(PAnsiChar(LName));
+    Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, LMode));
+  end;
 end;
 {$ENDIF}
 
@@ -22775,7 +22808,7 @@ function FastMM_LoadDebugSupportLibrary : boolean;
 {$IFDEF RestrictDebugDLLLoadPath}
 var
   LModuleHandle: HModule;
-  LFullFileName: array[0..MaxFileNameLengthDouble-1] of Char;
+  LFullFileName: array[0..MaxFileNameLengthDouble-1] of WideChar;
   LSizeInd, LInd: Cardinal;
 {$ENDIF}
 begin
@@ -22791,18 +22824,18 @@ begin
     LModuleHandle := HInstance;
   {$ENDIF}
 
-  {Under FreePascal this unit declares its own GetModuleFileName, which
-   returns a placeholder name, so the Windows call is named explicitly there.}
-  {$IFDEF FPC}{$IFNDEF POSIX}
-  LSizeInd := GetModuleFileNameA(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
-  {$ELSE}
-  LSizeInd := GetModuleFileName(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
-  {$ENDIF}{$ELSE}
-  LSizeInd := GetModuleFileName(LModuleHandle, LFullFileName, Sizeof(LFullFileName) div SizeOf(Char));
-  {$ENDIF}
+  {The module path is read and the library is loaded through the wide
+   character calls on every compiler. In a single byte string a backslash
+   byte may be the second byte of a double-byte character, and a character
+   outside the system code page is replaced, so the directory found in such a
+   string is not always the module's own. The wide calls are named
+   explicitly, which also bypasses the placeholder GetModuleFileName this
+   unit declares under FreePascal. They are not implemented on Windows 95, 98
+   and Me, where no debug library is loaded while this option is on.}
+  LSizeInd := GetModuleFileNameW(LModuleHandle, @LFullFileName[0], Sizeof(LFullFileName) div SizeOf(WideChar));
   {A name that filled the whole buffer was cut short, and the directory read
    from it would not be the module's own, so nothing is loaded then.}
-  if LSizeInd >= Cardinal(Sizeof(LFullFileName) div SizeOf(Char)) then
+  if LSizeInd >= Cardinal(Sizeof(LFullFileName) div SizeOf(WideChar)) then
     LSizeInd := 0;
   while LSizeInd > 0 do
   begin
@@ -22810,15 +22843,15 @@ begin
     if LFullFileName[LSizeInd] = '\' then
       Break;
   end;
-  if (LSizeInd > 0) and (LSizeInd + Cardinal(Length(FullDebugModeLibraryName)) + 1 < Sizeof(LFullFileName) div SizeOf(Char)) then
+  if (LSizeInd > 0) and (LSizeInd + Cardinal(Length(FullDebugModeLibraryName)) + 1 < Sizeof(LFullFileName) div SizeOf(WideChar)) then
   begin
     LInd := 1;
     repeat
-      LFullFileName[LSizeInd + LInd] := FullDebugModeLibraryName[LInd];
+      LFullFileName[LSizeInd + LInd] := WideChar(Ord(FullDebugModeLibraryName[LInd]));
       Inc(LInd);
     until LInd > Cardinal(Length(FullDebugModeLibraryName));
     LFullFileName[LSizeInd + LInd] := #0;
-    FullDebugModeDLL := LoadLibrary(LFullFileName);
+    FullDebugModeDLL := LoadLibraryW(@LFullFileName[0]);
   end;
   {$ELSE}
   FullDebugModeDLL := LoadLibrary(FullDebugModeLibraryName);

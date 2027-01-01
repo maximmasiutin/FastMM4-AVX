@@ -38,6 +38,8 @@ on:
       - Tests/Simple/AllocMemLargeZeroTest.dpr
       - Tests/Simple/LogStateWorkAreaTest.dpr
       - Tests/Simple/LogStateNodeLimitTest.dpr
+      - Tests/Simple/LogStateFileReplaceTest.dpr
+      - Tests/Simple/DebugLibraryWidePathTest.dpr
 
   pull_request:
     branches:
@@ -76,6 +78,8 @@ on:
       - Tests/Simple/AllocMemLargeZeroTest.dpr
       - Tests/Simple/LogStateWorkAreaTest.dpr
       - Tests/Simple/LogStateNodeLimitTest.dpr
+      - Tests/Simple/LogStateFileReplaceTest.dpr
+      - Tests/Simple/DebugLibraryWidePathTest.dpr
 
   schedule:
     # 04:17 UTC on Sundays, which is what reaches the ten-second stress steps
@@ -283,6 +287,14 @@ jobs:
           cd $GITHUB_WORKSPACE/Tests/Simple
           fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -O4 LogStateWorkAreaTest.dpr
           ./LogStateWorkAreaTest
+
+      # LogStateFileReplaceTest: LogMemoryManagerStateToFile has to replace a
+      # state file left by an earlier call, as it does on Windows.
+      - name: Compile and run LogStateFileReplaceTest (Linux 64-bit)
+        run: |
+          cd $GITHUB_WORKSPACE/Tests/Simple
+          fpc -B -Mdelphi -Tlinux -Px86_64 -dIgnoreMemoryAllocatedBefore -O4 LogStateFileReplaceTest.dpr
+          ./LogStateFileReplaceTest
 
       # =========================================================================
       # Advanced Tests - Linux (AVX-512 enabled via FastMM4_AVX512_Linux.o)
@@ -1083,6 +1095,29 @@ jobs:
           & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-dFullDebugMode', '-dLoadDebugDLLDynamically', '-dNoMessageBoxes', '-O4', 'LogFilePathLengthTest.dpr')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & '.\LogFilePathLengthTest.exe'
+
+      # DebugLibraryWidePathTest: the debug DLL has to load from the directory
+      # of a module whose path holds a character outside the ANSI code page.
+      # The test copies itself and the DLL into such a directory and runs the
+      # copy, so the DLL has to lie beside the program.
+
+      - name: Compile and run DebugLibraryWidePathTest (32-bit FullDebugMode)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\DebugLibraryWidePathTest.exe
+          Copy-Item "$Env:GITHUB_WORKSPACE/FullDebugMode DLL/Precompiled/FastMM_FullDebugMode.dll" .
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin32', '-Pi386', '-Fu../..', '-dFullDebugMode', '-dLoadDebugDLLDynamically', '-dNoMessageBoxes', '-O4', 'DebugLibraryWidePathTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\DebugLibraryWidePathTest.exe'
+
+      - name: Compile and run DebugLibraryWidePathTest (64-bit FullDebugMode)
+        run: |
+          cd $Env:GITHUB_WORKSPACE/Tests/Simple
+          Remove-Item -Force -ErrorAction Ignore .\DebugLibraryWidePathTest.exe
+          Copy-Item "$Env:GITHUB_WORKSPACE/FullDebugMode DLL/Precompiled/FastMM_FullDebugMode64.dll" .
+          & '${{ env.fpc }}' @('-B', '-Mdelphi', '-Twin64', '-Px86_64', '-Fu../..', '-dFullDebugMode', '-dLoadDebugDLLDynamically', '-dNoMessageBoxes', '-O4', 'DebugLibraryWidePathTest.dpr')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & '.\DebugLibraryWidePathTest.exe'
 
       # ReleaseStackTest: UseReleaseStack in the default critical-section
       # builds, on the lock-byte path and on the EnterCriticalSection path.
