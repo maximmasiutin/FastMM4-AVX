@@ -38,11 +38,12 @@ program FpuStackTest;
 //
 //   fpc -B -Mdelphi -Twin32 -Pi386 -Fu../.. -dDisableERMS FpuStackTest.dpr
 //     takes the ERMS path out of the unit, so the repaired loop runs on every
-//     CPU. This build runs the AllocMem check alone: without ERMS the
-//     variable size move routines use MMX, whose emms empties the x87 stack,
-//     so the upsize check cannot pass there. In the other two builds a CPU
-//     with ERMS zeroes with rep stosb, and the AllocMem check passes whether
-//     or not the fix is present.
+//     CPU. In the other two builds a CPU with ERMS zeroes with rep stosb, and
+//     the AllocMem check passes whether or not the fix is present. The same
+//     build guards the variable size move routines MoveX16LP and MoveX8LP.
+//     Without ERMS they copied through MMX while EnableMMX was the default in
+//     FastMM4Options.inc, and the emms that ends that path empties the x87
+//     stack, so the upsize check fails in this build if the default returns.
 //
 // On a 64-bit target the routines under test do not exist and the program
 // reports that it skipped, with a passing exit code.
@@ -174,7 +175,7 @@ var
   LBytes: PByteArray;
   LSize, LIndex: Integer;
   LDataKept: Boolean;
-  LBefore, LAfter: Word;
+  LBefore, LAfter, LTagBefore, LTagAfter: Word;
   LTopBefore, LTopAfter: Integer;
   {fninit resets the control word as well as the stack, so the value the
    runtime set up is saved here and put back in the finally below, which is
@@ -184,11 +185,13 @@ var
 begin
   Say('the x87 stack across a small block upsize');
   LDataKept := True;
+  LTagAfter := 0;
   LAfter := 0;
   LSavedControlWord := FpuControlWord;
 
   FpuInitAndPushSeven;
   LBefore := FpuStatusWord;
+  LTagBefore := FpuTagWord;
 
   try
     for LSize := CLowSize to CHighSize do
@@ -214,6 +217,7 @@ begin
         FreeMem(LBlock);
       end;
     end;
+    LTagAfter := FpuTagWord;
     LAfter := FpuStatusWord;
   finally
     {GetMem and ReallocMem can raise, and the x87 stack and control word are
@@ -230,6 +234,9 @@ begin
   IntToShortStr(CHighSize - CLowSize + 1, LUpsizeCount);
   Check(LTopAfter = LTopBefore, 'the stack pointer is where it was after '
     + LUpsizeCount + ' upsizes');
+  {A mover that went through MMX and ended with emms leaves every register
+   empty, which the tag word shows whatever the pointer reads.}
+  Check(LTagAfter = LTagBefore, 'all seven registers still hold their values');
   Check((LAfter and $0040) = 0, 'no stack fault is flagged');
   Check((LAfter and $0001) = 0, 'no invalid operation is flagged');
   Check(LDataKept, 'every upsized block kept its contents');
@@ -349,13 +356,13 @@ end;
 begin
 {$IFDEF CPU386}
   {$IFDEF DisableERMS}
-  {The upsize check is left out of this build. Without ERMS the variable size
-   move routines take their MMX path, whose emms empties the x87 stack, so
-   the check fails there for a reason that has nothing to do with either fix
-   this program guards.}
-  Say('FPU stack across the 32-bit AllocMem zero fill');
-  Say('built with DisableERMS, so AllocMem zeroes through the loop that used the x87 stack;');
-  Say('this build runs the AllocMem check alone');
+  {Without ERMS the upsize goes through the variable size move routines as
+   well as the fixed size ones, and AllocMem zeroes through its own loop, so
+   this build runs both checks on the paths a CPU without ERMS takes.}
+  Say('FPU stack across the 32-bit move routines and the AllocMem zero fill');
+  Say('built with DisableERMS, so the variable size movers and the AllocMem zero fill');
+  Say('take the paths of a CPU without ERMS');
+  TestFpuStackAcrossUpsize;
   TestAllocMemZeroFillWithFullFpuStack;
   {$ELSE}
   Say('FPU stack across the 32-bit fixed size move routines');
