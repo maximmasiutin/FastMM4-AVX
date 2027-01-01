@@ -4705,6 +4705,8 @@ const
 function FileCreate(const FileName: string): THandle;
 var
   LName: UTF8String;
+  LStat: TStat;
+  LMode: Cardinal;
 begin
   LName := UTF8String(FileName);
   Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
@@ -4714,8 +4716,14 @@ begin
    that is there alone.}
   if (Result = INVALID_HANDLE_VALUE) and (fpgeterrno = ESysEEXIST) then
   begin
+    {A regular file hands its permission bits to the file that replaces it,
+     so a file its owner restricted does not come back readable by others.
+     The umask still applies, which can only narrow them further.}
+    LMode := FileAcc;
+    if (fpLstat(PAnsiChar(LName), @LStat) = 0) and fpS_ISREG(LStat.st_mode) then
+      LMode := LStat.st_mode and $1FF;
     fpunlink(PAnsiChar(LName));
-    Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, FileAcc));
+    Result := THandle(fpopen(PAnsiChar(LName), O_RDWR or O_CREAT or O_TRUNC or O_EXCL, LMode));
   end;
 end;
 {$ENDIF}
